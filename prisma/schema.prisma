@@ -1,0 +1,507 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  ACADEMIC_AFFAIRS
+  MANAGEMENT_TEAM
+  TA
+}
+
+enum EnrollmentStatus {
+  ACTIVE
+  PAUSED
+  DROPPED
+  TRANSFERRED
+}
+
+enum SessionStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+  MAKEUP
+}
+
+enum AttendanceStatus {
+  PRESENT
+  LATE
+  ABSENT_EXCUSED
+  ABSENT_UNEXCUSED
+}
+
+enum HomeworkStatus {
+  COMPLETED
+  INCOMPLETE
+  NOT_DONE
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum TaskStatus {
+  PENDING
+  IN_PROGRESS
+  DONE
+  OVERDUE
+}
+
+enum WarningLevel {
+  REMINDER
+  WARNING
+  SEVERE
+}
+
+model User {
+  id                 String   @id @default(cuid())
+  email              String   @unique
+  passwordHash       String
+  fullName           String
+  phone              String?
+  role               Role     @default(TA)
+  mustChangePassword Boolean  @default(true)
+  isActive           Boolean  @default(true)
+
+  // Hồ sơ mở rộng Trợ giảng (từ bảng Excel thông tin TG)
+  birthYear          Int?
+  permanentAddress   String?
+  temporaryAddress   String?
+  university         String?
+  major              String?
+
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  classAssignments   ClassTA[]
+  managerScopes      ManagerScope[]
+  assignedTasks      Task[]           @relation("TaskAssignee")
+  createdTasks       Task[]           @relation("TaskCreator")
+  receivedWarnings   Warning[]        @relation("WarningTarget")
+  issuedWarnings     Warning[]        @relation("WarningIssuer")
+  sessionsCovered    ClassSession[]   @relation("SessionTA")
+  createdMeetings    Meeting[]        @relation("MeetingCreator")
+  meetingAttendances MeetingAttendance[]
+  createdAnnouncements Announcement[] @relation("AnnouncementCreator")
+  announcementReads    AnnouncementRead[]
+
+  @@index([role, isActive])
+  @@index([fullName])
+  @@index([phone])
+}
+
+model Campus {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  classPrefix String   @default("")
+  minGrade    Int      @default(1)
+  maxGrade    Int      @default(12)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  classes       Class[]
+  managerScopes ManagerScope[]
+  holidays      Holiday[]
+  meetings      Meeting[]
+  meetingChecks MeetingAttendance[]
+}
+
+model Subject {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  classes   Class[]
+}
+
+model Teacher {
+  id        String   @id @default(cuid())
+  fullName  String   @unique
+  phone     String?
+  email     String?
+  notes     String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  classTeachers ClassTeacher[]
+  sessions      ClassSession[]
+}
+
+model Class {
+  id            String   @id @default(cuid())
+  classCode     String   @unique
+  campusId      String
+  subjectId     String
+  grade         Int
+  shiftCode     String?
+  sectionNo     String?
+  isSpecialized Boolean  @default(false)
+  daysOfWeek    String?
+  scheduleDays  Int[]    @default([])
+  startTime     String?
+  endTime       String?
+  timeRange     String?
+  rawTeachers   String?
+  academicYear  String   @default("2026-2027")
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  campus        Campus         @relation(fields: [campusId], references: [id])
+  subject       Subject        @relation(fields: [subjectId], references: [id])
+  teachers      ClassTeacher[]
+  tas           ClassTA[]
+  students      ClassStudent[]
+  sessions      ClassSession[]
+  exams         Exam[]
+  tasks         Task[]
+  warnings      Warning[]
+  managerScopes ManagerScope[]
+
+  @@index([campusId, grade])
+  @@index([subjectId])
+  @@index([isActive])
+}
+
+model ClassTeacher {
+  id        String  @id @default(cuid())
+  classId   String
+  teacherId String
+  dayLabel  String?
+
+  class     Class   @relation(fields: [classId], references: [id], onDelete: Cascade)
+  teacher   Teacher @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  @@unique([classId, teacherId, dayLabel])
+  @@index([teacherId])
+}
+
+model ClassTA {
+  id        String   @id @default(cuid())
+  classId   String
+  taId      String
+  isPrimary Boolean  @default(true)
+  assignedAt DateTime @default(now())
+
+  class     Class    @relation(fields: [classId], references: [id], onDelete: Cascade)
+  ta        User     @relation(fields: [taId], references: [id], onDelete: Cascade)
+
+  @@unique([classId, taId])
+  @@index([taId])
+}
+
+model ManagerScope {
+  id        String   @id @default(cuid())
+  managerId String
+  campusId  String?
+  grade     Int?
+  classId   String?
+  createdAt DateTime @default(now())
+
+  manager   User     @relation(fields: [managerId], references: [id], onDelete: Cascade)
+  campus    Campus?  @relation(fields: [campusId], references: [id], onDelete: Cascade)
+  class     Class?   @relation(fields: [classId], references: [id], onDelete: Cascade)
+
+  @@index([managerId])
+  @@index([campusId])
+  @@index([classId])
+}
+
+model Student {
+  id             String   @id @default(cuid())
+  studentCode    String   @unique
+  fullName       String
+  gender         String?
+  dateOfBirth    String?
+  schoolName     String?
+  contactName    String?
+  contactPhone   String?
+  secondaryPhone String?
+  email          String?
+  currentGrade   Int?
+  status         EnrollmentStatus @default(ACTIVE)
+  note           String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  enrollments    ClassStudent[]
+  attendances    Attendance[]
+  homeworks      HomeworkRecord[]
+  examScores     ExamScore[]
+
+  @@index([fullName])
+  @@index([contactPhone])
+  @@index([currentGrade, status])
+}
+
+model ClassStudent {
+  id              String           @id @default(cuid())
+  classId         String
+  studentId       String
+  status          EnrollmentStatus @default(ACTIVE)
+  statusNote      String?
+  statusChangedAt DateTime?
+  enrolledAt      DateTime         @default(now())
+
+  class           Class            @relation(fields: [classId], references: [id], onDelete: Cascade)
+  student         Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([classId, studentId])
+  @@index([classId, status])
+  @@index([studentId])
+}
+
+model Holiday {
+  id        String   @id @default(cuid())
+  title     String
+  startDate DateTime
+  endDate   DateTime
+  campusId  String?
+  note      String?
+  createdAt DateTime @default(now())
+
+  campus    Campus?  @relation(fields: [campusId], references: [id], onDelete: Cascade)
+
+  @@index([startDate, endDate])
+}
+
+model ClassSession {
+  id                 String        @id @default(cuid())
+  classId            String
+  sessionDate        DateTime
+  timeRange          String?
+  teacherId          String?
+  taId               String?
+  status             SessionStatus @default(SCHEDULED)
+  makeupForSessionId String?
+  topic              String?
+  note               String?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  class              Class         @relation(fields: [classId], references: [id], onDelete: Cascade)
+  teacher            Teacher?      @relation(fields: [teacherId], references: [id], onDelete: SetNull)
+  ta                 User?         @relation("SessionTA", fields: [taId], references: [id], onDelete: SetNull)
+  attendances        Attendance[]
+  homeworks          HomeworkRecord[]
+
+  @@index([classId, sessionDate])
+  @@index([sessionDate])
+}
+
+model Attendance {
+  id           String           @id @default(cuid())
+  sessionId    String
+  studentId    String
+  status       AttendanceStatus @default(PRESENT)
+  lateMinutes  Int?
+  note         String?
+  recordedById String?
+  checkedAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  session      ClassSession     @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  student      Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, studentId])
+  @@index([studentId, status])
+}
+
+model HomeworkRecord {
+  id           String         @id @default(cuid())
+  sessionId    String
+  studentId    String
+  status       HomeworkStatus @default(COMPLETED)
+  score        Float?
+  note         String?
+  recordedById String?
+  updatedAt    DateTime       @updatedAt
+
+  session      ClassSession   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  student      Student        @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, studentId])
+  @@index([studentId])
+}
+
+model Exam {
+  id        String   @id @default(cuid())
+  classId   String
+  title     String
+  examDate  DateTime
+  maxScore  Float    @default(10)
+  note      String?
+  createdAt DateTime @default(now())
+
+  class     Class       @relation(fields: [classId], references: [id], onDelete: Cascade)
+  scores    ExamScore[]
+
+  @@index([classId, examDate])
+}
+
+model ExamScore {
+  id           String   @id @default(cuid())
+  examId       String
+  studentId    String
+  score        Float?
+  isAbsent     Boolean  @default(false)
+  note         String?
+  recordedById String?
+  updatedAt    DateTime @updatedAt
+
+  exam         Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
+  student      Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([examId, studentId])
+  @@index([studentId])
+}
+
+model Task {
+  id             String       @id @default(cuid())
+  title          String
+  description    String?
+  classId        String?
+  assigneeId     String
+  creatorId      String
+  dueAt          DateTime
+  priority       TaskPriority @default(MEDIUM)
+  status         TaskStatus   @default(PENDING)
+  completedAt    DateTime?
+  completionNote String?
+  remindedCount  Int          @default(0)
+  lastRemindedAt DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  class          Class?       @relation(fields: [classId], references: [id], onDelete: SetNull)
+  assignee       User         @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: Cascade)
+  creator        User         @relation("TaskCreator", fields: [creatorId], references: [id], onDelete: Cascade)
+  warnings       Warning[]
+
+  @@index([assigneeId, status])
+  @@index([dueAt, status])
+}
+
+model Warning {
+  id           String       @id @default(cuid())
+  targetUserId String
+  issuedById   String
+  taskId       String?
+  classId      String?
+  level        WarningLevel @default(REMINDER)
+  title        String
+  message      String
+  isRead       Boolean      @default(false)
+  emailSent    Boolean      @default(false)
+  createdAt    DateTime     @default(now())
+
+  targetUser   User         @relation("WarningTarget", fields: [targetUserId], references: [id], onDelete: Cascade)
+  issuedBy     User         @relation("WarningIssuer", fields: [issuedById], references: [id], onDelete: Cascade)
+  task         Task?        @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  class        Class?       @relation(fields: [classId], references: [id], onDelete: SetNull)
+
+  @@index([targetUserId, isRead])
+  @@index([createdAt])
+}
+
+model EmailLog {
+  id           String   @id @default(cuid())
+  toEmail      String
+  subject      String
+  body         String
+  status       String   @default("SIMULATED")
+  errorMessage String?
+  createdAt    DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model Meeting {
+  id              String   @id @default(cuid())
+  title           String
+  meetingDate     DateTime
+  startTime       String   @default("09:00")
+  endTime         String   @default("10:30")
+  campusId        String?
+  pinCode         String
+  isRecurring     Boolean  @default(false)
+  recurrenceWeeks Int      @default(2)
+  notes           String?
+  createdById     String
+  createdAt       DateTime @default(now())
+
+  campus          Campus?  @relation(fields: [campusId], references: [id], onDelete: SetNull)
+  createdBy       User     @relation("MeetingCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  attendances     MeetingAttendance[]
+
+  @@index([meetingDate])
+}
+
+model MeetingAttendance {
+  id              String           @id @default(cuid())
+  meetingId       String
+  userId          String
+  campusId        String?
+  status          AttendanceStatus @default(PRESENT)
+  lateMinutes     Int?
+  checkedInAt     DateTime?
+  checkedInBySelf Boolean          @default(false)
+  note            String?
+  recordedById    String?
+  updatedAt       DateTime         @updatedAt
+
+  meeting         Meeting          @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  campus          Campus?          @relation(fields: [campusId], references: [id], onDelete: SetNull)
+
+  @@unique([meetingId, userId])
+  @@index([userId, status])
+  @@index([campusId])
+}
+
+model AcademicTerm {
+  id             String   @id @default(cuid())
+  name           String
+  week1StartDate DateTime
+  totalWeeks     Int      @default(20)
+  isCurrent      Boolean  @default(true)
+  createdAt      DateTime @default(now())
+}
+
+model Announcement {
+  id          String   @id @default(cuid())
+  title       String
+  content     String
+  priority    String   @default("NORMAL") // NORMAL | IMPORTANT | URGENT
+  isActive    Boolean  @default(true)
+  createdById String
+  createdAt   DateTime @default(now())
+
+  createdBy   User     @relation("AnnouncementCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  reads       AnnouncementRead[]
+
+  @@index([isActive, createdAt])
+}
+
+model AnnouncementRead {
+  id             String   @id @default(cuid())
+  announcementId String
+  userId         String
+  readAt         DateTime @default(now())
+
+  announcement   Announcement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([announcementId, userId])
+  @@index([userId])
+}
