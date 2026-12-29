@@ -8,17 +8,8 @@ export async function GET() {
     return NextResponse.json({ user: null }, { status: 401 });
   }
 
-  // Tự động đánh dấu các task quá hạn của user hiện tại
+  // Đọc song song toàn bộ dữ liệu cần thiết (không chạy UPDATE ghi DB trên mỗi request đọc)
   const now = new Date();
-  await prisma.task.updateMany({
-    where: {
-      assigneeId: user.id,
-      status: { in: ["PENDING", "IN_PROGRESS"] },
-      dueAt: { lt: now },
-    },
-    data: { status: "OVERDUE" },
-  });
-
   const [unreadWarnings, overdueTasks, unreadAnnouncements] = await Promise.all([
     prisma.warning.findMany({
       where: { targetUserId: user.id, isRead: false },
@@ -30,7 +21,13 @@ export async function GET() {
       take: 10,
     }),
     prisma.task.findMany({
-      where: { assigneeId: user.id, status: "OVERDUE" },
+      where: {
+        assigneeId: user.id,
+        OR: [
+          { status: "OVERDUE" },
+          { status: { in: ["PENDING", "IN_PROGRESS"] }, dueAt: { lt: now } },
+        ],
+      },
       include: { class: { select: { classCode: true } } },
       orderBy: { dueAt: "asc" },
       take: 10,

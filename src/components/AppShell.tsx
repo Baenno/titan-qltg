@@ -62,6 +62,16 @@ const ROLE_BADGE: Record<string, { label: string; cls: string }> = {
   TA: { label: "Trợ giảng", cls: "bg-amber-100 text-amber-800" },
 };
 
+interface CachedAuth {
+  user: AuthUser;
+  unreadWarnings: WarningItem[];
+  overdueTasks: OverdueTaskItem[];
+  unreadAnnouncements: AnnouncementItem[];
+  fetchedAt: number;
+}
+
+let authMemoryCache: CachedAuth | null = null;
+
 export default function AppShell({
   children,
 }: {
@@ -70,11 +80,17 @@ export default function AppShell({
   const pathname = usePathname();
   const router = useRouter();
 
-  const [user, setUser] = useState<AuthUser | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [unreadWarnings, setUnreadWarnings] = useState<WarningItem[]>([]);
-  const [overdueTasks, setOverdueTasks] = useState<OverdueTaskItem[]>([]);
-  const [unreadAnnouncements, setUnreadAnnouncements] = useState<AnnouncementItem[]>([]);
+  const [user, setUser] = useState<AuthUser | null>(() => authMemoryCache?.user ?? null);
+  const [loading, setLoading] = useState<boolean>(() => !authMemoryCache);
+  const [unreadWarnings, setUnreadWarnings] = useState<WarningItem[]>(
+    () => authMemoryCache?.unreadWarnings ?? []
+  );
+  const [overdueTasks, setOverdueTasks] = useState<OverdueTaskItem[]>(
+    () => authMemoryCache?.overdueTasks ?? []
+  );
+  const [unreadAnnouncements, setUnreadAnnouncements] = useState<AnnouncementItem[]>(
+    () => authMemoryCache?.unreadAnnouncements ?? []
+  );
   const [showAlertPopup, setShowAlertPopup] = useState(false);
   const [showAnnouncementPopup, setShowAnnouncementPopup] = useState(false);
 
@@ -87,18 +103,31 @@ export default function AppShell({
   useEffect(() => {
     let active = true;
     async function loadMe() {
+      // Nếu đã có cache mới trong vòng 60 giây, không cần chặn hiển thị hay gọi lại liên tục
+      if (authMemoryCache && Date.now() - authMemoryCache.fetchedAt < 60_000) {
+        setLoading(false);
+        return;
+      }
       try {
         const res = await fetch("/api/auth/me");
         if (!res.ok) {
+          authMemoryCache = null;
           router.replace("/login");
           return;
         }
         const data = await res.json();
         if (!active) return;
+        authMemoryCache = {
+          user: data.user,
+          unreadWarnings: data.unreadWarnings || [],
+          overdueTasks: data.overdueTasks || [],
+          unreadAnnouncements: data.unreadAnnouncements || [],
+          fetchedAt: Date.now(),
+        };
         setUser(data.user);
-        setUnreadWarnings(data.unreadWarnings || []);
-        setOverdueTasks(data.overdueTasks || []);
-        setUnreadAnnouncements(data.unreadAnnouncements || []);
+        setUnreadWarnings(authMemoryCache.unreadWarnings);
+        setOverdueTasks(authMemoryCache.overdueTasks);
+        setUnreadAnnouncements(authMemoryCache.unreadAnnouncements);
 
         if (data.user.mustChangePassword) {
           setShowPwModal(true);
@@ -111,6 +140,7 @@ export default function AppShell({
           setShowAlertPopup(true);
         }
       } catch {
+        authMemoryCache = null;
         router.replace("/login");
       } finally {
         if (active) setLoading(false);
@@ -123,6 +153,7 @@ export default function AppShell({
   }, [router]);
 
   async function handleLogout() {
+    authMemoryCache = null;
     sessionStorage.removeItem("qltg_alert_dismissed");
     await fetch("/api/auth/logout", { method: "POST" });
     router.replace("/login");
@@ -162,6 +193,7 @@ export default function AppShell({
       });
     }
     setUnreadAnnouncements([]);
+    if (authMemoryCache) authMemoryCache.unreadAnnouncements = [];
     setShowAnnouncementPopup(false);
     if (
       (unreadWarnings.length > 0 || overdueTasks.length > 0) &&
@@ -178,6 +210,7 @@ export default function AppShell({
       body: JSON.stringify({ markAllRead: true }),
     });
     setUnreadWarnings([]);
+    if (authMemoryCache) authMemoryCache.unreadWarnings = [];
     sessionStorage.setItem("qltg_alert_dismissed", "1");
     setShowAlertPopup(false);
   }

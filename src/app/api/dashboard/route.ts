@@ -10,16 +10,16 @@ export async function GET() {
   }
   const { user } = auth;
 
-  // Cập nhật các task quá hạn
-  await prisma.task.updateMany({
-    where: {
-      status: { in: ["PENDING", "IN_PROGRESS"] },
-      dueAt: { lt: new Date() },
-    },
-    data: { status: "OVERDUE" },
-  });
-
+  const now = new Date();
   const classWhere = await buildClassAccessWhere(user.id, user.role);
+
+  const overdueWhere = {
+    ...(user.role === "TA" ? { assigneeId: user.id } : {}),
+    OR: [
+      { status: "OVERDUE" as const },
+      { status: { in: ["PENDING" as const, "IN_PROGRESS" as const] }, dueAt: { lt: now } },
+    ],
+  };
 
   const [
     totalClasses,
@@ -49,12 +49,7 @@ export async function GET() {
           ? { assigneeId: user.id, status: { not: "DONE" } }
           : { status: { not: "DONE" } },
     }),
-    prisma.task.count({
-      where:
-        user.role === "TA"
-          ? { assigneeId: user.id, status: "OVERDUE" }
-          : { status: "OVERDUE" },
-    }),
+    prisma.task.count({ where: overdueWhere }),
     prisma.class.findMany({
       where: { AND: [{ isActive: true }, classWhere] },
       include: {
