@@ -297,6 +297,7 @@ model ClassSession {
   status             SessionStatus @default(SCHEDULED)
   makeupForSessionId String?
   topic              String?
+  homeworkTotal      Int?
   note               String?
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
@@ -316,9 +317,11 @@ model Attendance {
   sessionId    String
   studentId    String
   status       AttendanceStatus @default(PRESENT)
-  lateMinutes  Int?
-  note         String?
-  recordedById String?
+  lateMinutes     Int?
+  note            String?
+  contactedParent String?
+  contactReason   String?
+  recordedById    String?
   checkedAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
 
@@ -333,8 +336,9 @@ model HomeworkRecord {
   id           String         @id @default(cuid())
   sessionId    String
   studentId    String
-  status       HomeworkStatus @default(COMPLETED)
-  score        Float?
+  status         HomeworkStatus @default(COMPLETED)
+  completedCount Int?
+  score          Float?
   note         String?
   recordedById String?
   updatedAt    DateTime       @updatedAt
@@ -346,17 +350,32 @@ model HomeworkRecord {
   @@index([studentId])
 }
 
-model Exam {
-  id        String   @id @default(cuid())
-  classId   String
-  title     String
-  examDate  DateTime
-  maxScore  Float    @default(10)
-  note      String?
-  createdAt DateTime @default(now())
+model ExamTemplate {
+  id            String   @id @default(cuid())
+  code          String   @unique
+  name          String
+  description   String?
+  structureJson String
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
 
-  class     Class       @relation(fields: [classId], references: [id], onDelete: Cascade)
-  scores    ExamScore[]
+  exams         Exam[]
+}
+
+model Exam {
+  id         String        @id @default(cuid())
+  classId    String
+  title      String
+  examType   String        @default("REGULAR") // REGULAR | MIDTERM | FINAL
+  templateId String?
+  examDate   DateTime
+  maxScore   Float         @default(10)
+  note       String?
+  createdAt  DateTime      @default(now())
+
+  class      Class         @relation(fields: [classId], references: [id], onDelete: Cascade)
+  template   ExamTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  scores     ExamScore[]
 
   @@index([classId, examDate])
 }
@@ -366,6 +385,7 @@ model ExamScore {
   examId       String
   studentId    String
   score        Float?
+  detailsJson  String?
   isAbsent     Boolean  @default(false)
   note         String?
   recordedById String?
@@ -375,6 +395,41 @@ model ExamScore {
   student      Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
 
   @@unique([examId, studentId])
+  @@index([studentId])
+}
+
+model ParentCallCampaign {
+  id          String   @id @default(cuid())
+  title       String
+  monthKey    String
+  dueAt       DateTime
+  campusId    String?
+  grade       Int?
+  note        String?
+  createdById String
+  createdAt   DateTime @default(now())
+
+  logs        ParentCallLog[]
+
+  @@index([dueAt])
+}
+
+model ParentCallLog {
+  id            String   @id @default(cuid())
+  campaignId    String
+  classId       String
+  studentId     String
+  calledById    String?
+  contactTarget String?
+  isCalled      Boolean  @default(false)
+  calledAt      DateTime?
+  summary       String?
+  updatedAt     DateTime @updatedAt
+
+  campaign      ParentCallCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, classId, studentId])
+  @@index([classId, campaignId])
   @@index([studentId])
 }
 

@@ -55,13 +55,18 @@ function TasksContent({ user }: { user: AuthUser }) {
   const [warnings, setWarnings] = useState<WarningItem[]>([]);
   const [emails, setEmails] = useState<EmailLogItem[]>([]);
   const [tas, setTas] = useState<Array<{ id: string; fullName: string; email: string }>>([]);
+  const [campuses, setCampuses] = useState<Array<{ id: string; name: string }>>([]);
   const [classes, setClasses] = useState<Array<{ id: string; classCode: string }>>([]);
 
   const [showCreate, setShowCreate] = useState(false);
   const [form, setForm] = useState({
     title: "",
     description: "",
+    targetType: "SINGLE", // SINGLE | ALL_TA | CAMPUS | GRADE | CAMPUS_GRADE
+    taskCategory: "GENERAL", // GENERAL | PARENT_CALL
     assigneeId: "",
+    campusId: "",
+    grade: "",
     classId: "",
     dueAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 16),
     priority: "MEDIUM",
@@ -91,6 +96,7 @@ function TasksContent({ user }: { user: AuthUser }) {
       const cData = await cRes.json();
       setEmails(eData.logs || []);
       setTas(mData.tas || []);
+      setCampuses(mData.campuses || []);
       setClasses(cData.classes || []);
     }
   }, [isManager]);
@@ -106,18 +112,25 @@ function TasksContent({ user }: { user: AuthUser }) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(form),
     });
+    const data = await res.json();
     if (res.ok) {
       setShowCreate(false);
       setForm({
         title: "",
         description: "",
+        targetType: "SINGLE",
+        taskCategory: "GENERAL",
         assigneeId: "",
+        campusId: "",
+        grade: "",
         classId: "",
         dueAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 16),
         priority: "MEDIUM",
       });
-      notify("Đã giao nhiệm vụ và gửi email thông báo!");
+      notify(`Đã giao nhiệm vụ thành công cho ${data.assignedCount || 1} Trợ giảng!`);
       loadAll();
+    } else {
+      alert(data.error || "Không thể giao nhiệm vụ");
     }
   }
 
@@ -402,37 +415,107 @@ function TasksContent({ user }: { user: AuthUser }) {
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Trợ giảng nhận việc</label>
-                <select
-                  required
-                  value={form.assigneeId}
-                  onChange={(e) => setForm({ ...form, assigneeId: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
-                >
-                  <option value="">-- Chọn trợ giảng --</option>
-                  {tas.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.fullName} ({t.email})
-                    </option>
-                  ))}
-                </select>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Loại nhiệm vụ</label>
+                  <select
+                    value={form.taskCategory}
+                    onChange={(e) => setForm({ ...form, taskCategory: e.target.value })}
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-xl text-xs bg-white font-semibold"
+                  >
+                    <option value="GENERAL">Nhiệm vụ chung</option>
+                    <option value="PARENT_CALL">Gọi Phụ huynh hàng tháng</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Đối tượng nhận</label>
+                  <select
+                    value={form.targetType}
+                    onChange={(e) => setForm({ ...form, targetType: e.target.value })}
+                    className="w-full px-2.5 py-2 border border-orange-300 rounded-xl text-xs bg-white font-semibold"
+                  >
+                    <option value="SINGLE">1 Trợ giảng cụ thể</option>
+                    <option value="ALL_TA">Toàn bộ Trợ giảng</option>
+                    <option value="CAMPUS">Theo Chi nhánh</option>
+                    <option value="GRADE">Theo Khối lớp</option>
+                    <option value="CAMPUS_GRADE">Chi nhánh + Khối lớp</option>
+                  </select>
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Gắn với lớp (tùy chọn)</label>
-                <select
-                  value={form.classId}
-                  onChange={(e) => setForm({ ...form, classId: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
-                >
-                  <option value="">-- Việc chung không gắn lớp --</option>
-                  {classes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.classCode}
-                    </option>
-                  ))}
-                </select>
-              </div>
+
+              {form.targetType === "SINGLE" && (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Trợ giảng nhận việc</label>
+                    <select
+                      required
+                      value={form.assigneeId}
+                      onChange={(e) => setForm({ ...form, assigneeId: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
+                    >
+                      <option value="">-- Chọn trợ giảng --</option>
+                      {tas.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.fullName} ({t.email})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Gắn với lớp (tùy chọn)</label>
+                    <select
+                      value={form.classId}
+                      onChange={(e) => setForm({ ...form, classId: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
+                    >
+                      <option value="">-- Việc chung không gắn lớp --</option>
+                      {classes.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.classCode}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              )}
+
+              {(form.targetType === "CAMPUS" || form.targetType === "CAMPUS_GRADE") && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Chọn Chi nhánh</label>
+                  <select
+                    required
+                    value={form.campusId}
+                    onChange={(e) => setForm({ ...form, campusId: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
+                  >
+                    <option value="">-- Chọn chi nhánh --</option>
+                    {campuses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {(form.targetType === "GRADE" || form.targetType === "CAMPUS_GRADE") && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Chọn Khối lớp</label>
+                  <select
+                    required
+                    value={form.grade}
+                    onChange={(e) => setForm({ ...form, grade: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
+                  >
+                    <option value="">-- Chọn khối (1–12) --</option>
+                    {Array.from({ length: 12 }, (_, i) => i + 1).map((g) => (
+                      <option key={g} value={g}>
+                        Khối {g}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Hạn chót</label>

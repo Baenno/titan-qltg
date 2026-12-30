@@ -52,42 +52,106 @@ export async function POST(req: Request) {
   try {
     const body = await req.json();
     const title = String(body.title || "").trim();
-    const assigneeId = String(body.assigneeId || "");
+    const targetType = String(body.targetType || "SINGLE"); // SINGLE | ALL_TA | CAMPUS | GRADE | CAMPUS_GRADE
+    const taskCategory = String(body.taskCategory || "GENERAL"); // GENERAL | PARENT_CALL
     const dueAt = body.dueAt ? new Date(body.dueAt) : null;
 
-    if (!title || !assigneeId || !dueAt) {
-      return NextResponse.json({ error: "Vui lòng nhập tiêu đề, người nhận và hạn chót" }, { status: 400 });
+    if (!title || !dueAt) {
+      return NextResponse.json({ error: "Vui lòng nhập tiêu đề và hạn chót" }, { status: 400 });
     }
 
-    const assignee = await prisma.user.findUnique({ where: { id: assigneeId } });
-    if (!assignee) {
-      return NextResponse.json({ error: "Không tìm thấy nhân sự được giao việc" }, { status: 404 });
+    // Xác định danh sách Trợ giảng nhận nhiệm vụ
+    let assignees: Array<{ id: string; fullName: string; email: string }> = [];
+
+    if (targetType === "SINGLE") {
+      const assigneeId = String(body.assigneeId || "");
+      if (!assigneeId) {
+        return NextResponse.json({ error: "Vui lòng chọn Trợ giảng nhận việc" }, { status: 400 });
+      }
+      const one = await prisma.user.findUnique({
+        where: { id: assigneeId },
+        select: { id: true, fullName: true, email: true },
+      });
+      if (!one) return NextResponse.json({ error: "Không tìm thấy Trợ giảng" }, { status: 404 });
+      assignees = [one];
+    } else if (targetType === "ALL_TA") {
+      assignees = await prisma.user.findMany({
+        where: { role: "TA", isActive: true },
+        select: { id: true, fullName: true, email: true },
+      });
+    } else {
+      const campusId = body.campusId ? String(body.campusId) : undefined;
+      const grade = body.grade ? Number(body.grade) : undefined;
+      assignees = await prisma.user.findMany({
+        where: {
+          role: "TA",
+          isActive: true,
+          classAssignments: {
+            some: {
+              class: {
+                isActive: true,
+                ...(campusId ? { campusId } : {}),
+                ...(grade ? { grade } : {}),
+              },
+            },
+          },
+        },
+        select: { id: true, fullName: true, email: true },
+      });
     }
 
-    const task = await prisma.task.create({
-      data: {
+    if (assignees.length === 0) {
+      return NextResponse.json(
+        { error: "Không tìm thấy Trợ giảng nào phù hợp phạm vi đã chọn" },
+        { status: 400 }
+      );
+    }
+
+    const status: TaskStatus = dueAt < new Date() ? "OVERDUE" : "PENDING";
+    const description = body.description ? String(body.description).trim() : null;
+    const priority = (body.priority as TaskPriority) || "MEDIUM";
+    const classId = targetType === "SINGLE" ? body.classId || null : null;
+
+    await prisma.task.createMany({
+      data: assignees.map((a) => ({
         title,
-        description: body.description ? String(body.description).trim() : null,
-        classId: body.classId || null,
-        assigneeId,
-        creatorId: auth.user.id,
+        description,
+        classId,
+        assigneeId: a.id,
+        creatorId: auth.user!.id,
         dueAt,
-        priority: (body.priority as TaskPriority) || "MEDIUM",
-        status: dueAt < new Date() ? "OVERDUE" : "PENDING",
-      },
-      include: {
-        class: { select: { classCode: true } },
-      },
+        priority,
+        status,
+      })),
     });
 
-    // Gửi email thông báo giao việc mới
-    await sendSystemEmail({
-      to: assignee.email,
-      subject: `[TITAN EDUCATION] Nhiệm vụ mới: ${title}`,
-      text: `Chào ${assignee.fullName},\n\nBạn vừa được giao nhiệm vụ mới từ ${auth.user.fullName}:\n- Nội dung: ${title}\n${task.class ? `- Lớp: ${task.class.classCode}\n` : ""}- Hạn chót: ${dueAt.toLocaleString("vi-VN")}\n${body.description ? `- Ghi chú: ${body.description}\n` : ""}\nVui lòng đăng nhập hệ thống để theo dõi và hoàn tất đúng hạn.`,
-    });
+    // Nếu là nhiệm vụ "Gọi Phụ huynh hàng tháng" -> tạo luôn ParentCallCampaign để hiển thị thẻ gọi PH trong từng lớp!
+    if (taskCategory === "PARENT_CALL") {
+      await prisma.parentCallCampaign.create({
+        data: {
+          title,
+          monthKey: dueAt.toISOString().slice(0, 7),
+          dueAt,
+          campusId: body.campusId || null,
+          grade: body.grade ? Number(body.grade) : null,
+          note: description,
+          createdById: auth.user.id,
+        },
+      });
+    }
 
-    return NextResponse.json({ task });
+    // Gửi email (chỉ gửi trực tiếp nếu <= 10 người để tránh chậm request)
+    if (assignees.length <= 10) {
+      for (const a of assignees) {
+        await sendSystemEmail({
+          to: a.email,
+          subject: `[TITAN EDUCATION] Nhiệm vụ mới: ${title}`,
+          text: `Chào ${a.fullName},\n\nBạn vừa được giao nhiệm vụ mới từ ${auth.user.fullName}:\n- Nội dung: ${title}\n- Hạn chót: ${dueAt.toLocaleString("vi-VN")}\n${description ? `- Ghi chú: ${description}\n` : ""}\nVui lòng đăng nhập hệ thống để theo dõi và hoàn tất đúng hạn.`,
+        });
+      }
+    }
+
+    return NextResponse.json({ ok: true, assignedCount: assignees.length });
   } catch (err) {
     console.error("Create task error:", err);
     return NextResponse.json({ error: "Không thể giao nhiệm vụ" }, { status: 400 });

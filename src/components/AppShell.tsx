@@ -18,6 +18,8 @@ import {
   UsersRound,
   Megaphone,
   ClipboardCheck,
+  UserSearch,
+  FolderKanban,
   X,
 } from "lucide-react";
 
@@ -251,6 +253,8 @@ export default function AppShell({
     { href: "/schedule", label: "Thời khóa biểu", icon: CalendarDays, show: true },
     { href: "/classes", label: user.role === "TA" ? "Lớp của tôi" : "Lớp học", icon: BookOpen, show: true },
     { href: "/timesheet", label: "Chấm công & Dạy thay", icon: ClipboardCheck, show: true },
+    { href: "/tas", label: "Tra cứu Trợ giảng", icon: UserSearch, show: user.role !== "TA" },
+    { href: "/exam-templates", label: "Kho Biểu mẫu thi", icon: FolderKanban, show: isManager },
     { href: "/meetings", label: "Lịch họp TG", icon: UsersRound, show: !isConsultant },
     { href: "/students", label: "Học sinh", icon: Users, show: true },
     { href: "/tasks", label: "Nhiệm vụ & Cảnh báo", icon: CheckSquare, show: !isConsultant },

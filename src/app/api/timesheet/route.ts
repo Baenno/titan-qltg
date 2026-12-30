@@ -270,6 +270,66 @@ export async function POST(req: Request) {
       await prisma.$transaction(ops);
     }
 
+    // Tự động gửi thông báo về Phòng Giáo vụ & Tư vấn chi nhánh khi TG chấm Vắng hoặc Đi trễ
+    const alertItems = items.filter(
+      (i) =>
+        i.personType === "TA" &&
+        (i.status === "LATE" || i.status === "ABSENT_EXCUSED" || i.status === "ABSENT_UNEXCUSED")
+    );
+
+    if (alertItems.length > 0) {
+      const academicUsers = await prisma.user.findMany({
+        where: { role: "ACADEMIC_AFFAIRS", isActive: true },
+        select: { id: true },
+      });
+
+      for (const ai of alertItems) {
+        const cls = await prisma.class.findUnique({
+          where: { id: ai.classId },
+          select: { classCode: true, campusId: true, campus: { select: { name: true } } },
+        });
+        if (!cls) continue;
+
+        const consultants = await prisma.user.findMany({
+          where: {
+            role: "CONSULTANT",
+            isActive: true,
+            managerScopes: { some: { campusId: cls.campusId } },
+          },
+          select: { id: true },
+        });
+
+        const taUser = ai.userId
+          ? await prisma.user.findUnique({ where: { id: ai.userId }, select: { fullName: true } })
+          : null;
+
+        const statusLabel =
+          ai.status === "LATE"
+            ? "ĐI TRỄ"
+            : ai.status === "ABSENT_EXCUSED"
+            ? "VẮNG CÓ PHÉP"
+            : "VẮNG KHÔNG PHÉP";
+
+        const recipientIds = Array.from(
+          new Set([...academicUsers.map((u) => u.id), ...consultants.map((u) => u.id)])
+        ).filter((rid) => rid !== user.id);
+
+        if (recipientIds.length > 0) {
+          await prisma.warning.createMany({
+            data: recipientIds.map((rid) => ({
+              targetUserId: rid,
+              issuedById: user.id,
+              classId: ai.classId,
+              level: ai.status === "LATE" ? "REMINDER" : "WARNING",
+              title: `TG ${statusLabel}: ${taUser?.fullName || "Trợ giảng"} — Lớp ${cls.classCode}`,
+              message: `Ngày ${dateStr}, Trợ giảng ${taUser?.fullName || ""} báo ${statusLabel} lớp ${cls.classCode} (${cls.campus.name}).${ai.substituteName ? ` Trực thay: ${ai.substituteName}.` : " Cần Tư vấn theo dõi / hỗ trợ điểm danh HS."}${ai.note ? ` Ghi chú: ${ai.note}` : ""}`,
+              emailSent: false,
+            })),
+          });
+        }
+      }
+    }
+
     return NextResponse.json({ ok: true, savedCount: ops.length });
   } catch (err) {
     console.error("Save timesheet error:", err);

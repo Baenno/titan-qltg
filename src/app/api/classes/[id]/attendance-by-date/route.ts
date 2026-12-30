@@ -12,11 +12,6 @@ function getDayBounds(dateStr: string) {
   return { start, end, noon };
 }
 
-/**
- * Lấy danh sách toàn bộ học sinh đang học của lớp kèm dữ liệu điểm danh/BTVN của 1 ngày cụ thể.
- * Dù ngày đó chưa có buổi học trong DB, vẫn trả sẵn danh sách HS để TG tích chọn ngay 1 chạm!
- * Nếu đã điểm danh trước đó, trả dữ liệu đã lưu để TG cập nhật / sửa lại (VD: Vắng -> Đi trễ).
- */
 export async function GET(
   req: Request,
   context: { params: Promise<{ id: string }> }
@@ -34,7 +29,7 @@ export async function GET(
   const dateStr = searchParams.get("date") || new Date().toISOString().slice(0, 10);
   const { start, end } = getDayBounds(dateStr);
 
-  const [enrollments, session] = await Promise.all([
+  const [enrollments, session, allHwSessions] = await Promise.all([
     prisma.classStudent.findMany({
       where: { classId },
       include: {
@@ -43,7 +38,9 @@ export async function GET(
             id: true,
             studentCode: true,
             fullName: true,
+            contactName: true,
             contactPhone: true,
+            secondaryPhone: true,
             schoolName: true,
           },
         },
@@ -57,7 +54,39 @@ export async function GET(
         homeworks: true,
       },
     }),
+    // Lấy tất cả buổi có giao số lượng BTVN để tính tổng tích lũy (bỏ qua buổi HS vắng!)
+    prisma.classSession.findMany({
+      where: { classId, homeworkTotal: { gt: 0 } },
+      select: {
+        id: true,
+        homeworkTotal: true,
+        attendances: { select: { studentId: true, status: true } },
+        homeworks: { select: { studentId: true, completedCount: true } },
+      },
+    }),
   ]);
+
+  // Tính tổng số bài đã làm / tổng số bài được giao (bỏ qua buổi HS vắng)
+  const cumMap = new Map<string, { done: number; total: number }>();
+  for (const s of allHwSessions) {
+    const hwTotal = s.homeworkTotal || 0;
+    if (hwTotal <= 0) continue;
+    const attBySt = new Map(s.attendances.map((a) => [a.studentId, a.status]));
+    const hwBySt = new Map(s.homeworks.map((h) => [h.studentId, h.completedCount]));
+
+    for (const en of enrollments) {
+      const sid = en.studentId;
+      const attSt = attBySt.get(sid);
+      // Nếu học sinh vắng buổi này -> BỎ QUA không cộng vào tổng bài được giao
+      if (attSt === "ABSENT_EXCUSED" || attSt === "ABSENT_UNEXCUSED") continue;
+      if (!attSt && !hwBySt.has(sid)) continue;
+
+      const cur = cumMap.get(sid) || { done: 0, total: 0 };
+      cur.total += hwTotal;
+      cur.done += Math.max(0, hwBySt.get(sid) ?? 0);
+      cumMap.set(sid, cur);
+    }
+  }
 
   const attMap = new Map((session?.attendances || []).map((a) => [a.studentId, a]));
   const hwMap = new Map((session?.homeworks || []).map((h) => [h.studentId, h]));
@@ -65,17 +94,25 @@ export async function GET(
   const rows = enrollments.map((e) => {
     const att = attMap.get(e.studentId);
     const hw = hwMap.get(e.studentId);
+    const cum = cumMap.get(e.studentId) || { done: 0, total: 0 };
     return {
       studentId: e.studentId,
       studentCode: e.student.studentCode,
       fullName: e.student.fullName,
+      contactName: e.student.contactName,
       contactPhone: e.student.contactPhone,
+      secondaryPhone: e.student.secondaryPhone,
       enrollmentStatus: e.status,
       attendanceStatus: (att?.status || "PRESENT") as AttendanceStatus,
       lateMinutes: att?.lateMinutes ?? null,
       attendanceNote: att?.note || "",
+      contactedParent: att?.contactedParent || "",
+      contactReason: att?.contactReason || "",
       homeworkStatus: (hw?.status || "COMPLETED") as HomeworkStatus,
+      completedCount: hw?.completedCount ?? null,
       homeworkNote: hw?.note || "",
+      cumHomeworkDone: cum.done,
+      cumHomeworkTotal: cum.total,
       hasRecord: Boolean(att),
     };
   });
@@ -87,6 +124,7 @@ export async function GET(
           id: session.id,
           status: session.status,
           topic: session.topic || "",
+          homeworkTotal: session.homeworkTotal ?? null,
           note: session.note || "",
           updatedAt: session.updatedAt,
         }
@@ -95,10 +133,6 @@ export async function GET(
   });
 }
 
-/**
- * Lưu hoặc cập nhật điểm danh + đi trễ + BTVN trực tiếp theo ngày (tự tạo ClassSession nếu chưa có).
- * Hỗ trợ chỉnh sửa lại thoải mái nhiều lần (VD: lỡ tích Vắng -> đổi sang Đi trễ).
- */
 export async function POST(
   req: Request,
   context: { params: Promise<{ id: string }> }
@@ -116,6 +150,10 @@ export async function POST(
     const body = await req.json();
     const dateStr = String(body.date || new Date().toISOString().slice(0, 10));
     const { start, end, noon } = getDayBounds(dateStr);
+    const homeworkTotal =
+      body.homeworkTotal !== undefined && body.homeworkTotal !== null && body.homeworkTotal !== ""
+        ? Math.max(0, Number(body.homeworkTotal))
+        : null;
 
     const cls = await prisma.class.findUnique({ where: { id: classId } });
     if (!cls) return NextResponse.json({ error: "Không tìm thấy lớp" }, { status: 404 });
@@ -133,6 +171,7 @@ export async function POST(
           taId: auth.user.role === "TA" ? auth.user.id : null,
           status: "COMPLETED",
           topic: body.topic || null,
+          homeworkTotal,
         },
       });
     } else {
@@ -141,6 +180,7 @@ export async function POST(
         data: {
           status: session.status === "MAKEUP" ? "MAKEUP" : "COMPLETED",
           topic: body.topic !== undefined ? body.topic : session.topic,
+          homeworkTotal,
         },
       });
     }
@@ -150,12 +190,19 @@ export async function POST(
       attendanceStatus: AttendanceStatus;
       lateMinutes?: number | null;
       attendanceNote?: string;
+      contactedParent?: string;
+      contactReason?: string;
       homeworkStatus?: HomeworkStatus;
+      completedCount?: number | string | null;
       homeworkNote?: string;
     }> = Array.isArray(body.items) ? body.items : [];
 
     const ops = [];
     for (const item of items) {
+      const isAbsent =
+        item.attendanceStatus === "ABSENT_EXCUSED" ||
+        item.attendanceStatus === "ABSENT_UNEXCUSED";
+
       ops.push(
         prisma.attendance.upsert({
           where: { sessionId_studentId: { sessionId: session.id, studentId: item.studentId } },
@@ -163,6 +210,8 @@ export async function POST(
             status: item.attendanceStatus,
             lateMinutes: item.attendanceStatus === "LATE" ? Number(item.lateMinutes || 5) : null,
             note: item.attendanceNote || null,
+            contactedParent: item.contactedParent || null,
+            contactReason: item.contactReason || null,
             recordedById: auth.user.id,
           },
           create: {
@@ -171,30 +220,48 @@ export async function POST(
             status: item.attendanceStatus,
             lateMinutes: item.attendanceStatus === "LATE" ? Number(item.lateMinutes || 5) : null,
             note: item.attendanceNote || null,
+            contactedParent: item.contactedParent || null,
+            contactReason: item.contactReason || null,
             recordedById: auth.user.id,
           },
         })
       );
 
-      if (item.homeworkStatus) {
-        ops.push(
-          prisma.homeworkRecord.upsert({
-            where: { sessionId_studentId: { sessionId: session.id, studentId: item.studentId } },
-            update: {
-              status: item.homeworkStatus,
-              note: item.homeworkNote || null,
-              recordedById: auth.user.id,
-            },
-            create: {
-              sessionId: session.id,
-              studentId: item.studentId,
-              status: item.homeworkStatus,
-              note: item.homeworkNote || null,
-              recordedById: auth.user.id,
-            },
-          })
-        );
+      // Tính tự động trạng thái BTVN từ số bài đã làm (nếu buổi này có nhập Tổng số bài tập)
+      const compCount =
+        !isAbsent &&
+        item.completedCount !== undefined &&
+        item.completedCount !== null &&
+        item.completedCount !== ""
+          ? Math.max(0, Number(item.completedCount))
+          : null;
+
+      let hwStatus: HomeworkStatus = item.homeworkStatus || "COMPLETED";
+      if (!isAbsent && homeworkTotal && homeworkTotal > 0 && compCount !== null) {
+        if (compCount === 0) hwStatus = "NOT_DONE";
+        else if (compCount >= homeworkTotal) hwStatus = "COMPLETED";
+        else hwStatus = "INCOMPLETE";
       }
+
+      ops.push(
+        prisma.homeworkRecord.upsert({
+          where: { sessionId_studentId: { sessionId: session.id, studentId: item.studentId } },
+          update: {
+            status: hwStatus,
+            completedCount: compCount,
+            note: item.homeworkNote || null,
+            recordedById: auth.user.id,
+          },
+          create: {
+            sessionId: session.id,
+            studentId: item.studentId,
+            status: hwStatus,
+            completedCount: compCount,
+            note: item.homeworkNote || null,
+            recordedById: auth.user.id,
+          },
+        })
+      );
     }
 
     await prisma.$transaction(ops);
