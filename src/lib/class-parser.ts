@@ -125,7 +125,7 @@ export function parseClassCode(rawInput: string, fallbackSubject?: string): Pars
     for (const sh of KNOWN_SHIFTS) {
       if (rest.startsWith(sh)) {
         shiftCode = sh;
-        const tail = rest.slice(sh.length).trim();
+        const tail = rest.slice(sh.length).trim().replace(/^\./, "");
         if (tail) sectionNo = tail;
         break;
       }

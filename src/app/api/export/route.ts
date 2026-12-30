@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { buildClassAccessWhere } from "@/lib/scope";
 
 export async function GET(req: Request) {
   const auth = await requireRole();
@@ -13,6 +14,7 @@ export async function GET(req: Request) {
   const template = searchParams.get("template");
   const report = searchParams.get("report");
   const classId = searchParams.get("classId");
+  const monthKey = searchParams.get("month") || new Date().toISOString().slice(0, 7);
 
   const wb = new ExcelJS.Workbook();
   let filename = "export.xlsx";
@@ -298,6 +300,188 @@ export async function GET(req: Request) {
       { width: 20 },
     ];
     filename = "DanhSach_TaiKhoan_MatKhauTam_TG.xlsx";
+  } else if (report === "timesheet") {
+    if (auth.user.role === "TA") {
+      return NextResponse.json({ error: "Không có quyền xuất bảng chấm công tổng" }, { status: 403 });
+    }
+    const accessWhere = await buildClassAccessWhere(auth.user.id, auth.user.role);
+    const entries = await prisma.workTimesheet.findMany({
+      where: { monthKey, class: accessWhere },
+      include: {
+        class: { select: { classCode: true, campus: { select: { name: true } } } },
+        user: { select: { fullName: true, email: true, phone: true } },
+        teacher: { select: { fullName: true } },
+      },
+      orderBy: [{ workDate: "asc" }, { class: { classCode: "asc" } }],
+    });
+
+    const wsTA = wb.addWorksheet("ChamCong_TroGiang");
+    wsTA.addRow([
+      "Ngày",
+      "Cơ sở",
+      "Mã lớp",
+      "Trợ giảng",
+      "SĐT",
+      "Trạng thái",
+      "Người dạy thay (nếu có)",
+      "Ghi chú",
+    ]);
+    for (const e of entries.filter((x) => x.personType === "TA")) {
+      wsTA.addRow([
+        e.workDate.toLocaleDateString("vi-VN"),
+        e.class.campus.name,
+        e.class.classCode,
+        e.user?.fullName || "-",
+        e.user?.phone || "",
+        e.status,
+        e.substituteName || "",
+        e.note || "",
+      ]);
+    }
+    wsTA.getRow(1).font = { bold: true };
+
+    const wsGV = wb.addWorksheet("ChamCong_GiaoVien");
+    wsGV.addRow([
+      "Ngày",
+      "Cơ sở",
+      "Mã lớp",
+      "Giáo viên chính",
+      "Trạng thái",
+      "GV / TG dạy thay",
+      "Ghi chú",
+    ]);
+    for (const e of entries.filter((x) => x.personType === "TEACHER")) {
+      wsGV.addRow([
+        e.workDate.toLocaleDateString("vi-VN"),
+        e.class.campus.name,
+        e.class.classCode,
+        e.teacher?.fullName || "-",
+        e.status,
+        e.substituteName || "",
+        e.note || "",
+      ]);
+    }
+    wsGV.getRow(1).font = { bold: true };
+    filename = `BangChamCong_GV_TG_${monthKey}.xlsx`;
+  } else if (report === "ta_absence_report") {
+    if (auth.user.role === "TA") {
+      return NextResponse.json({ error: "Không có quyền xuất báo cáo này" }, { status: 403 });
+    }
+    const accessWhere = await buildClassAccessWhere(auth.user.id, auth.user.role);
+    const [entries, settings] = await Promise.all([
+      prisma.workTimesheet.findMany({
+        where: { monthKey, personType: "TA", class: accessWhere },
+        include: {
+          user: { select: { id: true, fullName: true, email: true, phone: true } },
+          class: { select: { id: true, classCode: true, campus: { select: { name: true } } } },
+        },
+      }),
+      prisma.systemSetting.findMany({
+        where: { key: { in: ["TA_MAX_OVERALL_ABSENCE_PCT", "TA_MAX_CLASS_ABSENCE_PCT"] } },
+      }),
+    ]);
+
+    const sMap = new Map(settings.map((s) => [s.key, Number(s.value)]));
+    const maxOverall = sMap.get("TA_MAX_OVERALL_ABSENCE_PCT") ?? 10;
+    const maxClass = sMap.get("TA_MAX_CLASS_ABSENCE_PCT") ?? 15;
+
+    const overallMap = new Map<
+      string,
+      { name: string; email: string; phone: string; total: number; present: number; late: number; absent: number }
+    >();
+    const perClassMap = new Map<
+      string,
+      { taName: string; classCode: string; campus: string; total: number; absent: number; late: number }
+    >();
+
+    for (const e of entries) {
+      if (!e.userId || !e.user) continue;
+      const isAbs = e.status === "ABSENT_EXCUSED" || e.status === "ABSENT_UNEXCUSED";
+
+      const ov = overallMap.get(e.userId) || {
+        name: e.user.fullName,
+        email: e.user.email,
+        phone: e.user.phone || "",
+        total: 0,
+        present: 0,
+        late: 0,
+        absent: 0,
+      };
+      ov.total++;
+      if (e.status === "PRESENT") ov.present++;
+      else if (e.status === "LATE") ov.late++;
+      else if (isAbs) ov.absent++;
+      overallMap.set(e.userId, ov);
+
+      const ck = `${e.userId}_${e.classId}`;
+      const pc = perClassMap.get(ck) || {
+        taName: e.user.fullName,
+        classCode: e.class.classCode,
+        campus: e.class.campus.name,
+        total: 0,
+        absent: 0,
+        late: 0,
+      };
+      pc.total++;
+      if (isAbs) pc.absent++;
+      if (e.status === "LATE") pc.late++;
+      perClassMap.set(ck, pc);
+    }
+
+    const ws1 = wb.addWorksheet("TongHop_ChuyenCan_TG");
+    ws1.addRow([
+      "Trợ giảng",
+      "Email",
+      "SĐT",
+      "Tổng ca dạy",
+      "Có mặt",
+      "Đi trễ",
+      "Số ca vắng",
+      "% Vắng / Tổng ca tất cả lớp",
+      `Ngưỡng cho phép (${maxOverall}%)`,
+    ]);
+    for (const v of overallMap.values()) {
+      const pct = v.total > 0 ? Number(((v.absent / v.total) * 100).toFixed(1)) : 0;
+      ws1.addRow([
+        v.name,
+        v.email,
+        v.phone,
+        v.total,
+        v.present,
+        v.late,
+        v.absent,
+        `${pct}%`,
+        pct > maxOverall ? "VƯỢT NGƯỠNG CẢNH BÁO" : "Đạt",
+      ]);
+    }
+    ws1.getRow(1).font = { bold: true };
+
+    const ws2 = wb.addWorksheet("ChiTiet_TungLop_TG");
+    ws2.addRow([
+      "Trợ giảng",
+      "Cơ sở",
+      "Mã lớp",
+      "Tổng ca lớp này",
+      "Đi trễ",
+      "Số ca vắng lớp này",
+      "% Vắng / Tổng ca lớp này",
+      `Ngưỡng lớp (${maxClass}%)`,
+    ]);
+    for (const v of perClassMap.values()) {
+      const pct = v.total > 0 ? Number(((v.absent / v.total) * 100).toFixed(1)) : 0;
+      ws2.addRow([
+        v.taName,
+        v.campus,
+        v.classCode,
+        v.total,
+        v.late,
+        v.absent,
+        `${pct}%`,
+        pct > maxClass ? "VƯỢT NGƯỠNG" : "Đạt",
+      ]);
+    }
+    ws2.getRow(1).font = { bold: true };
+    filename = `BaoCao_ChuyenCan_TyLeVang_TG_${monthKey}.xlsx`;
   } else {
     return NextResponse.json({ error: "Tham số template hoặc report không hợp lệ" }, { status: 400 });
   }

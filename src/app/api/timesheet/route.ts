@@ -1,0 +1,326 @@
+import { NextResponse } from "next/server";
+import { requireRole } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { buildClassAccessWhere, canAccessClass } from "@/lib/scope";
+import { getVnDayOfWeek } from "@/lib/class-parser";
+import type { AttendanceStatus } from "@prisma/client";
+
+function normalizeDateNoon(dateStr: string): Date {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0, 0);
+}
+
+function getMonthKey(dateStr: string): string {
+  return dateStr.slice(0, 7);
+}
+
+async function getAbsenceThresholds() {
+  const settings = await prisma.systemSetting.findMany({
+    where: { key: { in: ["TA_MAX_OVERALL_ABSENCE_PCT", "TA_MAX_CLASS_ABSENCE_PCT"] } },
+  });
+  const map = new Map(settings.map((s) => [s.key, Number(s.value)]));
+  return {
+    maxOverallPct: map.get("TA_MAX_OVERALL_ABSENCE_PCT") ?? 10,
+    maxClassPct: map.get("TA_MAX_CLASS_ABSENCE_PCT") ?? 15,
+  };
+}
+
+export async function GET(req: Request) {
+  const auth = await requireRole();
+  if (auth.error || !auth.user) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+  const { user } = auth;
+  const { searchParams } = new URL(req.url);
+  const dateStr = searchParams.get("date") || new Date().toISOString().slice(0, 10);
+  const monthKey = searchParams.get("month") || getMonthKey(dateStr);
+  const campusId = searchParams.get("campusId") || "";
+  const onlyScheduledDay = searchParams.get("onlyScheduled") !== "false";
+
+  const targetDate = normalizeDateNoon(dateStr);
+  const dayStart = new Date(targetDate);
+  dayStart.setHours(0, 0, 0, 0);
+  const dayEnd = new Date(targetDate);
+  dayEnd.setHours(23, 59, 59, 999);
+  const vnDay = getVnDayOfWeek(targetDate);
+
+  const accessWhere = await buildClassAccessWhere(user.id, user.role);
+
+  const [lockRec, thresholds, classes, dayEntries, monthEntries] = await Promise.all([
+    prisma.timesheetLock.findUnique({ where: { monthKey } }),
+    getAbsenceThresholds(),
+    prisma.class.findMany({
+      where: {
+        AND: [
+          accessWhere,
+          { isActive: true },
+          campusId ? { campusId } : {},
+          onlyScheduledDay ? { scheduleDays: { has: vnDay } } : {},
+        ],
+      },
+      include: {
+        campus: { select: { id: true, name: true, code: true } },
+        subject: { select: { name: true, code: true } },
+        teachers: { include: { teacher: { select: { id: true, fullName: true } } } },
+        tas: { include: { ta: { select: { id: true, fullName: true, email: true, phone: true } } } },
+      },
+      orderBy: [{ startTime: "asc" }, { classCode: "asc" }],
+      take: 120,
+    }),
+    prisma.workTimesheet.findMany({
+      where: {
+        workDate: { gte: dayStart, lte: dayEnd },
+        ...(user.role === "TA" ? { userId: user.id } : {}),
+      },
+    }),
+    prisma.workTimesheet.findMany({
+      where: {
+        monthKey,
+        personType: "TA",
+        ...(user.role === "TA" ? { userId: user.id } : { class: accessWhere }),
+      },
+      include: {
+        user: { select: { id: true, fullName: true, email: true, phone: true } },
+        class: { select: { id: true, classCode: true, campus: { select: { name: true } } } },
+      },
+    }),
+  ]);
+
+  // Tính báo cáo chuyên cần & % vắng của từng Trợ giảng (cả tổng & theo từng lớp)
+  const taOverallMap = new Map<
+    string,
+    {
+      ta: { id: string; fullName: string; email: string; phone: string | null };
+      totalShifts: number;
+      present: number;
+      late: number;
+      absentExcused: number;
+      absentUnexcused: number;
+      perClass: Map<
+        string,
+        { classCode: string; campusName: string; total: number; absent: number; late: number }
+      >;
+    }
+  >();
+
+  for (const e of monthEntries) {
+    if (!e.userId || !e.user) continue;
+    let bucket = taOverallMap.get(e.userId);
+    if (!bucket) {
+      bucket = {
+        ta: e.user,
+        totalShifts: 0,
+        present: 0,
+        late: 0,
+        absentExcused: 0,
+        absentUnexcused: 0,
+        perClass: new Map(),
+      };
+      taOverallMap.set(e.userId, bucket);
+    }
+    bucket.totalShifts++;
+    const isAbsent = e.status === "ABSENT_EXCUSED" || e.status === "ABSENT_UNEXCUSED";
+    if (e.status === "PRESENT") bucket.present++;
+    else if (e.status === "LATE") bucket.late++;
+    else if (e.status === "ABSENT_EXCUSED") bucket.absentExcused++;
+    else bucket.absentUnexcused++;
+
+    let clsStat = bucket.perClass.get(e.classId);
+    if (!clsStat) {
+      clsStat = {
+        classCode: e.class.classCode,
+        campusName: e.class.campus.name,
+        total: 0,
+        absent: 0,
+        late: 0,
+      };
+      bucket.perClass.set(e.classId, clsStat);
+    }
+    clsStat.total++;
+    if (isAbsent) clsStat.absent++;
+    if (e.status === "LATE") clsStat.late++;
+  }
+
+  const taReport = Array.from(taOverallMap.values())
+    .map((b) => {
+      const absentTotal = b.absentExcused + b.absentUnexcused;
+      const overallAbsencePct =
+        b.totalShifts > 0 ? Number(((absentTotal / b.totalShifts) * 100).toFixed(1)) : 0;
+      const classesBreakdown = Array.from(b.perClass.values()).map((c) => {
+        const absencePct = c.total > 0 ? Number(((c.absent / c.total) * 100).toFixed(1)) : 0;
+        return {
+          ...c,
+          absencePct,
+          exceedsClassThreshold: absencePct > thresholds.maxClassPct,
+        };
+      });
+      return {
+        ta: b.ta,
+        totalShifts: b.totalShifts,
+        present: b.present,
+        late: b.late,
+        absentExcused: b.absentExcused,
+        absentUnexcused: b.absentUnexcused,
+        absentTotal,
+        overallAbsencePct,
+        exceedsOverallThreshold: overallAbsencePct > thresholds.maxOverallPct,
+        classesBreakdown,
+      };
+    })
+    .sort((a, b) => b.overallAbsencePct - a.overallAbsencePct);
+
+  return NextResponse.json({
+    date: dateStr,
+    monthKey,
+    vnDay,
+    isLocked: Boolean(lockRec?.isLocked),
+    thresholds,
+    classes,
+    dayEntries,
+    taReport,
+  });
+}
+
+export async function POST(req: Request) {
+  const auth = await requireRole();
+  if (auth.error || !auth.user) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+  const { user } = auth;
+
+  try {
+    const body = await req.json();
+    const dateStr = String(body.date || new Date().toISOString().slice(0, 10));
+    const monthKey = getMonthKey(dateStr);
+    const workDate = normalizeDateNoon(dateStr);
+
+    // Kiểm tra khóa bảng công tháng (áp dụng khóa sửa đối với Trợ giảng)
+    if (user.role === "TA") {
+      const lock = await prisma.timesheetLock.findUnique({ where: { monthKey } });
+      if (lock?.isLocked) {
+        return NextResponse.json(
+          { error: `Phòng Giáo vụ đã khóa chấm công tháng ${monthKey}. Không thể chỉnh sửa.` },
+          { status: 403 }
+        );
+      }
+    }
+
+    const items: Array<{
+      classId: string;
+      personType: "TA" | "TEACHER";
+      userId?: string | null;
+      teacherId?: string | null;
+      status: AttendanceStatus;
+      substituteName?: string | null;
+      note?: string | null;
+    }> = Array.isArray(body.items) ? body.items : [];
+
+    const ops = [];
+    for (const item of items) {
+      if (user.role === "TA") {
+        // TG chỉ tự chấm công cho chính mình
+        if (item.personType !== "TA" || item.userId !== user.id) continue;
+      }
+      const allowed = await canAccessClass(user.id, user.role, item.classId);
+      if (!allowed) continue;
+
+      const targetKey =
+        item.personType === "TA"
+          ? `TA_${item.userId}`
+          : `TEACHER_${item.teacherId || "PRIMARY"}`;
+
+      const subName = item.substituteName ? String(item.substituteName).trim() : null;
+
+      ops.push(
+        prisma.workTimesheet.upsert({
+          where: {
+            classId_workDate_targetKey: {
+              classId: item.classId,
+              workDate,
+              targetKey,
+            },
+          },
+          update: {
+            monthKey,
+            status: item.status,
+            substituteName: subName,
+            isSubstitute: Boolean(subName),
+            note: item.note ? String(item.note).trim() : null,
+            recordedById: user.id,
+          },
+          create: {
+            monthKey,
+            workDate,
+            classId: item.classId,
+            personType: item.personType,
+            targetKey,
+            userId: item.personType === "TA" ? item.userId || null : null,
+            teacherId: item.personType === "TEACHER" ? item.teacherId || null : null,
+            status: item.status,
+            substituteName: subName,
+            isSubstitute: Boolean(subName),
+            note: item.note ? String(item.note).trim() : null,
+            recordedById: user.id,
+          },
+        })
+      );
+    }
+
+    if (ops.length > 0) {
+      await prisma.$transaction(ops);
+    }
+
+    return NextResponse.json({ ok: true, savedCount: ops.length });
+  } catch (err) {
+    console.error("Save timesheet error:", err);
+    return NextResponse.json({ error: "Không thể lưu chấm công" }, { status: 400 });
+  }
+}
+
+export async function PATCH(req: Request) {
+  const auth = await requireRole(["ADMIN", "ACADEMIC_AFFAIRS"]);
+  if (auth.error || !auth.user) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
+  try {
+    const body = await req.json();
+
+    if (body.action === "toggle_lock") {
+      const monthKey = String(body.monthKey || "").trim();
+      const isLocked = Boolean(body.isLocked);
+      if (!monthKey) return NextResponse.json({ error: "Thiếu tháng cần khóa" }, { status: 400 });
+
+      const rec = await prisma.timesheetLock.upsert({
+        where: { monthKey },
+        update: { isLocked, lockedById: auth.user.id, lockedAt: new Date() },
+        create: { monthKey, isLocked, lockedById: auth.user.id },
+      });
+      return NextResponse.json({ ok: true, lock: rec });
+    }
+
+    if (body.action === "update_settings") {
+      const maxOverallPct = Math.min(100, Math.max(0, Number(body.maxOverallPct ?? 10)));
+      const maxClassPct = Math.min(100, Math.max(0, Number(body.maxClassPct ?? 15)));
+
+      await prisma.$transaction([
+        prisma.systemSetting.upsert({
+          where: { key: "TA_MAX_OVERALL_ABSENCE_PCT" },
+          update: { value: String(maxOverallPct) },
+          create: { key: "TA_MAX_OVERALL_ABSENCE_PCT", value: String(maxOverallPct) },
+        }),
+        prisma.systemSetting.upsert({
+          where: { key: "TA_MAX_CLASS_ABSENCE_PCT" },
+          update: { value: String(maxClassPct) },
+          create: { key: "TA_MAX_CLASS_ABSENCE_PCT", value: String(maxClassPct) },
+        }),
+      ]);
+      return NextResponse.json({ ok: true, thresholds: { maxOverallPct, maxClassPct } });
+    }
+
+    return NextResponse.json({ error: "Hành động không hợp lệ" }, { status: 400 });
+  } catch (err) {
+    console.error("Timesheet patch error:", err);
+    return NextResponse.json({ error: "Không thể cập nhật cài đặt" }, { status: 400 });
+  }
+}

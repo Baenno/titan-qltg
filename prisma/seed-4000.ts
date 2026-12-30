@@ -50,7 +50,7 @@ const SCHEDULES = [
   { days: "3 - 5 - 7", time: "17:45 - 19:15", shift: "B" },
   { days: "2 - 4", time: "19:15 - 20:45", shift: "D" },
   { days: "3 - 5", time: "17:45 - 19:15", shift: "F" },
-  { days: "7 - CN", time: "08:00 - 09:30", shift: "U7" },
+  { days: "7", time: "13:30 - 17:30", shift: "U7" },
   { days: "7", time: "15:00 - 17:00", shift: "P" },
   { days: "CN", time: "09:00 - 11:00", shift: "CN_S" },
   { days: "CN", time: "14:00 - 16:00", shift: "PCN" },
@@ -64,6 +64,9 @@ async function wipeAllData() {
   console.log("Đang xóa sạch toàn bộ dữ liệu cũ...");
   await prisma.announcementRead.deleteMany();
   await prisma.announcement.deleteMany();
+  await prisma.workTimesheet.deleteMany();
+  await prisma.timesheetLock.deleteMany();
+  await prisma.systemSetting.deleteMany();
   await prisma.meetingAttendance.deleteMany();
   await prisma.meeting.deleteMany();
   await prisma.warning.deleteMany();
@@ -508,7 +511,9 @@ async function main() {
     } else if (sp.isSpecialized) {
       code = `${campus.classPrefix}${sp.subjectCode}${sp.grade} CHUYÊN`;
     } else {
-      code = `${campus.classPrefix}${sp.subjectCode}${sp.grade}${sched.shift}${sp.section}`;
+      // Nếu mã ca kết thúc bằng chữ số (như U7) thì số thứ tự dùng dấu chấm: U7.1, U7.2
+      const sep = /\d$/.test(sched.shift) ? "." : "";
+      code = `${campus.classPrefix}${sp.subjectCode}${sp.grade}${sched.shift}${sep}${sp.section}`;
     }
     while (usedCodes.has(code)) {
       code = `${code}.${Math.floor(rand() * 9) + 1}`;
@@ -900,6 +905,87 @@ async function main() {
       note: "Áp dụng toàn bộ 5 cơ sở TITAN EDUCATION",
     },
   });
+
+  // 12. Cài đặt ngưỡng % cảnh báo vắng TG + Dữ liệu chấm công mẫu tháng hiện tại (GV & TG)
+  await prisma.systemSetting.createMany({
+    data: [
+      { key: "TA_MAX_OVERALL_ABSENCE_PCT", value: "10" },
+      { key: "TA_MAX_CLASS_ABSENCE_PCT", value: "15" },
+    ],
+  });
+
+  const curMonthKey = today.toISOString().slice(0, 7);
+  const tsBatch: Array<{
+    monthKey: string;
+    workDate: Date;
+    classId: string;
+    personType: string;
+    targetKey: string;
+    userId: string | null;
+    teacherId: string | null;
+    status: AttendanceStatus;
+    isSubstitute: boolean;
+    substituteName: string | null;
+    note: string | null;
+    recordedById: string;
+  }> = [];
+
+  for (let idx = 0; idx < 30; idx++) {
+    const cls = createdClasses[idx];
+    if (!cls) continue;
+    const tId = teachers[idx % teachers.length].id;
+    for (let d = 1; d <= 5; d++) {
+      const wd = new Date(today.getFullYear(), today.getMonth(), Math.max(1, today.getDate() - d * 2), 12, 0, 0, 0);
+      if (wd.toISOString().slice(0, 7) !== curMonthKey) continue;
+
+      // Chấm công Giáo viên (có vài ca dạy thay)
+      const gvAbsent = idx % 7 === 0 && d === 1;
+      tsBatch.push({
+        monthKey: curMonthKey,
+        workDate: wd,
+        classId: cls.id,
+        personType: "TEACHER",
+        targetKey: `TEACHER_${tId}`,
+        userId: null,
+        teacherId: tId,
+        status: gvAbsent ? "ABSENT_EXCUSED" : "PRESENT",
+        isSubstitute: gvAbsent,
+        substituteName: gvAbsent ? teachers[(idx + 3) % teachers.length].fullName : null,
+        note: gvAbsent ? "GV bận đột xuất, có GV dạy thay" : null,
+        recordedById: kOanh.id,
+      });
+
+      // Chấm công Trợ giảng (riêng ta01 cho vắng 2/5 ca để hiện cảnh báo vượt % vắng khi đăng nhập!)
+      if (cls.taId) {
+        const isTa01 = cls.taId === tas[0].id;
+        const r = rand();
+        const taStatus: AttendanceStatus = isTa01
+          ? d <= 2
+            ? "ABSENT_UNEXCUSED"
+            : "PRESENT"
+          : r < 0.85
+          ? "PRESENT"
+          : r < 0.92
+          ? "LATE"
+          : "ABSENT_EXCUSED";
+        tsBatch.push({
+          monthKey: curMonthKey,
+          workDate: wd,
+          classId: cls.id,
+          personType: "TA",
+          targetKey: `TA_${cls.taId}`,
+          userId: cls.taId,
+          teacherId: null,
+          status: taStatus,
+          isSubstitute: false,
+          substituteName: null,
+          note: taStatus === "ABSENT_EXCUSED" ? "Xin nghỉ có phép" : null,
+          recordedById: cls.taId,
+        });
+      }
+    }
+  }
+  await prisma.workTimesheet.createMany({ data: tsBatch, skipDuplicates: true });
 
   console.log("=== HOÀN TẤT KHỞI TẠO DỮ LIỆU GIẢ ĐỊNH 4.000 HỌC SINH (100% ẢO) ===");
   console.log(`Admin: ${admin.email} / Admin@123`);

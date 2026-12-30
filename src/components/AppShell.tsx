@@ -17,6 +17,7 @@ import {
   CalendarDays,
   UsersRound,
   Megaphone,
+  ClipboardCheck,
   X,
 } from "lucide-react";
 
@@ -63,11 +64,20 @@ const ROLE_BADGE: Record<string, { label: string; cls: string }> = {
   TA: { label: "Trợ giảng", cls: "bg-amber-100 text-amber-800" },
 };
 
+interface AbsenceAlertItem {
+  scope: string;
+  absencePct: number;
+  thresholdPct: number;
+  absentCount: number;
+  totalCount: number;
+}
+
 interface CachedAuth {
   user: AuthUser;
   unreadWarnings: WarningItem[];
   overdueTasks: OverdueTaskItem[];
   unreadAnnouncements: AnnouncementItem[];
+  absenceAlerts: AbsenceAlertItem[];
   fetchedAt: number;
 }
 
@@ -91,6 +101,9 @@ export default function AppShell({
   );
   const [unreadAnnouncements, setUnreadAnnouncements] = useState<AnnouncementItem[]>(
     () => authMemoryCache?.unreadAnnouncements ?? []
+  );
+  const [absenceAlerts, setAbsenceAlerts] = useState<AbsenceAlertItem[]>(
+    () => authMemoryCache?.absenceAlerts ?? []
   );
   const [showAlertPopup, setShowAlertPopup] = useState(false);
   const [showAnnouncementPopup, setShowAnnouncementPopup] = useState(false);
@@ -123,19 +136,23 @@ export default function AppShell({
           unreadWarnings: data.unreadWarnings || [],
           overdueTasks: data.overdueTasks || [],
           unreadAnnouncements: data.unreadAnnouncements || [],
+          absenceAlerts: data.absenceAlerts || [],
           fetchedAt: Date.now(),
         };
         setUser(data.user);
         setUnreadWarnings(authMemoryCache.unreadWarnings);
         setOverdueTasks(authMemoryCache.overdueTasks);
         setUnreadAnnouncements(authMemoryCache.unreadAnnouncements);
+        setAbsenceAlerts(authMemoryCache.absenceAlerts);
 
         if (data.user.mustChangePassword) {
           setShowPwModal(true);
         } else if (data.unreadAnnouncements?.length > 0) {
           setShowAnnouncementPopup(true);
         } else if (
-          (data.unreadWarnings?.length > 0 || data.overdueTasks?.length > 0) &&
+          (data.unreadWarnings?.length > 0 ||
+            data.overdueTasks?.length > 0 ||
+            data.absenceAlerts?.length > 0) &&
           !sessionStorage.getItem("qltg_alert_dismissed")
         ) {
           setShowAlertPopup(true);
@@ -197,7 +214,7 @@ export default function AppShell({
     if (authMemoryCache) authMemoryCache.unreadAnnouncements = [];
     setShowAnnouncementPopup(false);
     if (
-      (unreadWarnings.length > 0 || overdueTasks.length > 0) &&
+      (unreadWarnings.length > 0 || overdueTasks.length > 0 || absenceAlerts.length > 0) &&
       !sessionStorage.getItem("qltg_alert_dismissed")
     ) {
       setShowAlertPopup(true);
@@ -233,6 +250,7 @@ export default function AppShell({
     { href: "/", label: "Tổng quan", icon: LayoutDashboard, show: true },
     { href: "/schedule", label: "Thời khóa biểu", icon: CalendarDays, show: true },
     { href: "/classes", label: user.role === "TA" ? "Lớp của tôi" : "Lớp học", icon: BookOpen, show: true },
+    { href: "/timesheet", label: "Chấm công & Dạy thay", icon: ClipboardCheck, show: true },
     { href: "/meetings", label: "Lịch họp TG", icon: UsersRound, show: !isConsultant },
     { href: "/students", label: "Học sinh", icon: Users, show: true },
     { href: "/tasks", label: "Nhiệm vụ & Cảnh báo", icon: CheckSquare, show: !isConsultant },
@@ -241,7 +259,7 @@ export default function AppShell({
   ].filter((i) => i.show);
 
   const badge = ROLE_BADGE[user.role];
-  const alertCount = unreadWarnings.length + overdueTasks.length;
+  const alertCount = unreadWarnings.length + overdueTasks.length + absenceAlerts.length;
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-slate-50">
@@ -351,7 +369,11 @@ export default function AppShell({
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>
-                Bạn có <strong>{overdueTasks.length} nhiệm vụ trễ hạn</strong> và{" "}
+                Bạn có{" "}
+                {absenceAlerts.length > 0 && (
+                  <strong>{absenceAlerts.length} cảnh báo vượt % vắng cho phép • </strong>
+                )}
+                <strong>{overdueTasks.length} nhiệm vụ trễ hạn</strong> và{" "}
                 <strong>{unreadWarnings.length} cảnh báo/nhắc nhở mới</strong>.
               </span>
             </div>
@@ -467,6 +489,19 @@ export default function AppShell({
             </div>
 
             <div className="space-y-3 max-h-80 overflow-y-auto">
+              {absenceAlerts.map((al, i) => (
+                <div key={i} className="p-3 rounded-xl bg-red-100/80 border-2 border-red-400">
+                  <div className="text-xs font-extrabold text-red-800 uppercase">
+                    Cảnh báo vượt tỷ lệ vắng cho phép
+                  </div>
+                  <div className="text-sm font-bold text-slate-900 mt-0.5">{al.scope}</div>
+                  <div className="text-xs text-red-800 mt-1">
+                    Bạn đã vắng <strong>{al.absentCount}/{al.totalCount} ca ({al.absencePct}%)</strong> — vượt mức quy định{" "}
+                    <strong>{al.thresholdPct}%</strong> của Phòng Giáo vụ.
+                  </div>
+                </div>
+              ))}
+
               {overdueTasks.map((t) => (
                 <div key={t.id} className="p-3 rounded-xl bg-red-50 border border-red-200">
                   <div className="text-xs font-bold text-red-700 uppercase">Nhiệm vụ quá hạn</div>

@@ -92,6 +92,8 @@ model User {
   meetingAttendances MeetingAttendance[]
   createdAnnouncements Announcement[] @relation("AnnouncementCreator")
   announcementReads    AnnouncementRead[]
+  workTimesheets       WorkTimesheet[]  @relation("TimesheetTA")
+  recordedTimesheets   WorkTimesheet[]  @relation("TimesheetRecorder")
 
   @@index([role, isActive])
   @@index([fullName])
@@ -137,6 +139,7 @@ model Teacher {
 
   classTeachers ClassTeacher[]
   sessions      ClassSession[]
+  timesheets    WorkTimesheet[]
 }
 
 model Class {
@@ -169,6 +172,7 @@ model Class {
   tasks         Task[]
   warnings      Warning[]
   managerScopes ManagerScope[]
+  timesheets    WorkTimesheet[]
 
   @@index([campusId, grade])
   @@index([subjectId])
@@ -512,4 +516,47 @@ model AnnouncementRead {
 
   @@unique([announcementId, userId])
   @@index([userId])
+}
+
+model WorkTimesheet {
+  id             String           @id @default(cuid())
+  monthKey       String           // "YYYY-MM", e.g. "2026-12"
+  workDate       DateTime
+  classId        String
+  personType     String           // "TA" | "TEACHER"
+  targetKey      String           // "TA_<userId>" | "TEACHER_<teacherId>"
+  userId         String?
+  teacherId      String?
+  status         AttendanceStatus @default(PRESENT)
+  isSubstitute   Boolean          @default(false)
+  substituteName String?
+  note           String?
+  recordedById   String?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  class          Class            @relation(fields: [classId], references: [id], onDelete: Cascade)
+  user           User?            @relation("TimesheetTA", fields: [userId], references: [id], onDelete: Cascade)
+  teacher        Teacher?         @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  recordedBy     User?            @relation("TimesheetRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+
+  @@unique([classId, workDate, targetKey])
+  @@index([monthKey, personType])
+  @@index([userId, monthKey])
+  @@index([teacherId, monthKey])
+  @@index([workDate])
+}
+
+model TimesheetLock {
+  id         String   @id @default(cuid())
+  monthKey   String   @unique
+  isLocked   Boolean  @default(true)
+  lockedById String?
+  lockedAt   DateTime @default(now())
+}
+
+model SystemSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
 }
