@@ -172,6 +172,7 @@ async function wipeAllData() {
   await prisma.meetingAttendance.deleteMany();
   await prisma.meeting.deleteMany();
   await prisma.warning.deleteMany();
+  await prisma.substituteAssignment.deleteMany();
   await prisma.task.deleteMany();
   await prisma.examScore.deleteMany();
   await prisma.exam.deleteMany();
@@ -432,18 +433,15 @@ async function main() {
   await prisma.teacher.createMany({ data: teacherRows });
   const teachers = await prisma.teacher.findMany({ orderBy: { fullName: "asc" } });
 
-  // 6. Học kỳ hiện tại
-  const today = new Date();
-  const week1Start = new Date(today);
-  const diffMon = today.getDay() === 0 ? -6 : 1 - today.getDay();
-  week1Start.setDate(today.getDate() + diffMon - 14);
-  week1Start.setHours(0, 0, 0, 0);
+  // 6. Học kỳ 1 (2026 - 2027): Tuần 10 = 12/10/2026, kết thúc 31/12/2026 (21 tuần)
+  const today = new Date(2026, 11, 31, 12, 0, 0, 0); // 31/12/2026
+  const week1Start = new Date(2026, 7, 10, 0, 0, 0, 0); // Thứ 2, 10/08/2026 -> Tuần 10 = 12/10/2026
 
   await prisma.academicTerm.create({
     data: {
-      name: "Học kỳ 2 (2026-2027)",
+      name: "Học kỳ 1 (2026 - 2027)",
       week1StartDate: week1Start,
-      totalWeeks: 20,
+      totalWeeks: 21,
       isCurrent: true,
     },
   });
@@ -680,6 +678,9 @@ async function main() {
       return minA - minB;
     });
 
+    const EARLY_SHIFTS = new Set(["A", "A2", "A4", "A6", "D", "D3", "D5", "D7", "CN_S", "P", "PCN", "U", "U7"]);
+    const MAX_ACTIVE_PER_CLASS = 22;
+
     const chosenSubjects = new Set<string>();
     for (let k = 0; k < desiredSubjCount; k++) {
       const sk = subjKeys[k];
@@ -688,20 +689,29 @@ async function main() {
         continue;
       }
       const candidates = bySubject.get(sk) || [];
-      // Lọc bỏ lớp nhỏ đã đạt trần 7 HS
+      // Trần cứng tối đa 22 HS đang học / lớp; lớp nhỏ (< 10 HS) tối đa 7 HS
       const eligible = candidates.filter((c) => {
         const cur = classActiveCount.get(c.id) || 0;
+        if (cur >= MAX_ACTIVE_PER_CLASS) return false;
         return c.isSmallTarget ? cur < 7 : true;
       });
-      const pickPool = eligible.length > 0 ? eligible : candidates;
-      // Chọn lớp có sĩ số thấp nhất trong môn đó để phân bố đều >= 15 HS cho lớp chính
-      pickPool.sort((a, b) => {
-        const ca = (classActiveCount.get(a.id) || 0) + (a.isSmallTarget ? 100 : 0);
-        const cb = (classActiveCount.get(b.id) || 0) + (b.isSmallTarget ? 100 : 0);
-        return ca - cb;
+      if (eligible.length === 0) continue;
+
+      // Ưu tiên ca đầu đông hơn ca sau:
+      // Ca đầu (A, D, CN_S, P, PCN, U7...) lấp trước lên mức 16-22 HS, sau đó mới đẩy sang ca sau (B, F, CN, Q, T...)
+      eligible.sort((a, b) => {
+        const ca = classActiveCount.get(a.id) || 0;
+        const cb = classActiveCount.get(b.id) || 0;
+        const aEarly = EARLY_SHIFTS.has(a.shiftCode || "") && !a.isSmallTarget;
+        const bEarly = EARLY_SHIFTS.has(b.shiftCode || "") && !b.isSmallTarget;
+        // Điểm ưu tiên thấp hơn = được chọn trước
+        // Ca đầu chưa đạt 18 HS được cộng ưu tiên (-8) so với ca sau
+        const scoreA = ca + (a.isSmallTarget ? 100 : 0) + (aEarly && ca < 18 ? -8 : 0);
+        const scoreB = cb + (b.isSmallTarget ? 100 : 0) + (bEarly && cb < 18 ? -8 : 0);
+        return scoreA - scoreB;
       });
 
-      const chosenClass = pickPool[0];
+      const chosenClass = eligible[0];
       chosenSubjects.add(sk);
 
       const stRand = rand();
@@ -793,18 +803,25 @@ async function main() {
 
   // Thống kê kiểm tra chéo (Self-verification)
   const under10Count = allClasses.filter((c) => (classActiveCount.get(c.id) || 0) < 10).length;
+  const maxClassSize = Math.max(...allClasses.map((c) => classActiveCount.get(c.id) || 0));
   const gte15Count = allClasses.filter((c) => (classActiveCount.get(c.id) || 0) >= 15).length;
   const gte15WithTA = allClasses.filter(
     (c) => (classActiveCount.get(c.id) || 0) >= 15 && c.taId !== null
   ).length;
   const noTACount = allClasses.filter((c) => c.taId === null).length;
 
-  console.log(`Tổng lớp: ${allClasses.length} | Tổng ghi danh: ${enrollmentRows.length} (0 trùng môn: ${dupSubjectViolations === 0})`);
-  console.log(`Lớp < 10 HS (không TG): ${under10Count} | Lớp >= 15 HS có TG: ${gte15WithTA}/${gte15Count} | Tổng lớp chưa có TG: ${noTACount}`);
+  console.log(
+    `Tổng lớp: ${allClasses.length} | Sĩ số max: ${maxClassSize} HS | Tổng ghi danh: ${enrollmentRows.length} (0 trùng môn: ${dupSubjectViolations === 0})`
+  );
+  console.log(
+    `Lớp < 10 HS (không TG): ${under10Count} | Lớp >= 15 HS có TG: ${gte15WithTA}/${gte15Count} | Tổng lớp chưa có TG: ${noTACount}`
+  );
 
-  // 10. Kho 4 Biểu mẫu điểm thi chuẩn + Đợt Gọi PH hàng tháng
+  // 10. Kho 7 Biểu mẫu điểm thi chuẩn + Đợt Gọi PH Tháng 12/2026
+  const templateIdByCode = new Map<string, string>();
+  const templateStructByCode = new Map<string, (typeof DEFAULT_EXAM_TEMPLATES)[number]["structure"]>();
   for (const t of DEFAULT_EXAM_TEMPLATES) {
-    await prisma.examTemplate.create({
+    const rec = await prisma.examTemplate.create({
       data: {
         code: t.code,
         name: t.name,
@@ -812,122 +829,374 @@ async function main() {
         structureJson: JSON.stringify(t.structure),
       },
     });
+    templateIdByCode.set(t.code, rec.id);
+    templateStructByCode.set(t.code, t.structure);
   }
-  const mau4 = await prisma.examTemplate.findUnique({ where: { code: "MAU_4_PHAN" } });
 
-  const dueCall = new Date();
-  dueCall.setDate(dueCall.getDate() + 7);
+  function pickFinalTemplateCode(subjectCode: string, grade: number): string {
+    if (subjectCode === "IQ") return "MAU_DDS_IQ";
+    if (subjectCode === "C" || subjectCode === "CHUYEN" || subjectCode === "V") return "MAU_TL_10";
+    if (subjectCode === "T" && grade <= 9) return "MAU_TL_10";
+    if (subjectCode === "T" && grade === 10) return "MAU_TN_DS_TL";
+    if (subjectCode === "T" && grade === 11) return "MAU_4_PHAN";
+    if (
+      grade === 12 &&
+      (subjectCode === "T" || subjectCode === "L" || subjectCode === "H" || subjectCode === "S")
+    ) {
+      return "MAU_TN_DS_TLN";
+    }
+    return "MAU_TN_TL";
+  }
+
   await prisma.parentCallCampaign.create({
     data: {
-      title: `Gọi Phụ huynh báo cáo học tập Tháng ${dueCall.getMonth() + 1}/${dueCall.getFullYear()}`,
-      monthKey: dueCall.toISOString().slice(0, 7),
-      dueAt: dueCall,
-      note: "Trao đổi chuyên cần, tình hình BTVN và điểm kiểm tra tháng vừa qua với Ba/Mẹ học sinh.",
+      title: "Gọi Phụ huynh báo cáo cuối Học kỳ 1 (Tháng 12/2026)",
+      monthKey: "2026-12",
+      dueAt: new Date(2026, 11, 31, 20, 0, 0, 0),
+      note: "Trao đổi chuyên cần, tình hình BTVN và kết quả thi Cuối kỳ 1 với Ba/Mẹ học sinh.",
       createdById: vGiau.id,
     },
   });
 
-  // 11. Dữ liệu Điểm danh + BTVN đếm số bài + Điểm thi cho 15 lớp có TG (gồm lớp của ta01)
+  // 11. Tự điền Điểm danh HS, BTVN & Chấm công TG trong 4 tuần cuối HK1 (07/12/2026 -> 31/12/2026) cho TẤT CẢ 610 lớp!
   const ta01Classes = allClasses.filter((c) => c.taId === tas[0].id);
-  const sampleActivityClasses = [
-    ...ta01Classes,
-    ...allClasses.filter((c) => c.taId && c.taId !== tas[0].id).slice(0, 12),
-  ];
+  const fourWeekStart = new Date(2026, 11, 7, 0, 0, 0, 0); // Thứ 2, 07/12/2026
+  const fourWeekEnd = new Date(2026, 11, 31, 23, 59, 59, 999); // Thứ 5, 31/12/2026
 
-  const attBatch = [];
-  const hwBatch = [];
-  const scoreBatch = [];
+  // Lập danh sách ngày trong 4 tuần cuối theo vnDay (2..8)
+  const datesByVnDay = new Map<number, Date[]>();
+  for (let d = new Date(fourWeekStart); d <= fourWeekEnd; d.setDate(d.getDate() + 1)) {
+    const vnDay = d.getDay() === 0 ? 8 : d.getDay() + 1;
+    const arr = datesByVnDay.get(vnDay) || [];
+    arr.push(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12, 0, 0, 0));
+    datesByVnDay.set(vnDay, arr);
+  }
 
-  for (const cls of sampleActivityClasses) {
-    const sIds = activeStudentsByClass.get(cls.id) || [];
-    if (sIds.length === 0) continue;
+  const sessionCreateRows: Array<{
+    classId: string;
+    sessionDate: Date;
+    taId: string | null;
+    status: SessionStatus;
+    topic: string;
+    homeworkTotal: number;
+  }> = [];
 
-    for (let b = 1; b <= 2; b++) {
-      const dt = new Date(today.getTime() - b * 3 * 24 * 3600 * 1000);
-      dt.setHours(17, 45, 0, 0);
-      const sess = await prisma.classSession.create({
-        data: {
-          classId: cls.id,
-          sessionDate: dt,
-          taId: cls.taId,
-          status: SessionStatus.COMPLETED,
-          topic: `Chuyên đề tuần ${3 - b}`,
-          homeworkTotal: 10,
-        },
+  const tsBatch: Array<{
+    monthKey: string;
+    workDate: Date;
+    classId: string;
+    personType: string;
+    targetKey: string;
+    userId: string | null;
+    teacherId: string | null;
+    status: AttendanceStatus;
+    isSubstitute: boolean;
+    substituteName: string | null;
+    studentCountSnapshot: number;
+    note: string | null;
+    recordedById: string;
+  }> = [];
+
+  for (let idx = 0; idx < allClasses.length; idx++) {
+    const cls = allClasses[idx];
+    const activeCnt = classActiveCount.get(cls.id) || 0;
+    const tId = teachers[idx % teachers.length].id;
+
+    const classDates: Date[] = [];
+    for (const vnDay of cls.days) {
+      const ds = datesByVnDay.get(vnDay) || [];
+      for (const dt of ds) classDates.push(dt);
+    }
+    classDates.sort((a, b) => a.getTime() - b.getTime());
+
+    for (let sIdx = 0; sIdx < classDates.length; sIdx++) {
+      const dt = classDates[sIdx];
+      const hwTotal = pick([8, 10, 12, 15]);
+      sessionCreateRows.push({
+        classId: cls.id,
+        sessionDate: dt,
+        taId: cls.taId,
+        status: SessionStatus.COMPLETED,
+        topic: `Ôn tập & chuyên đề cuối HK1 — Buổi ${sIdx + 1}`,
+        homeworkTotal: hwTotal,
       });
-      for (const sid of sIds) {
+
+      const gvAbsent = idx % 18 === 0 && sIdx === 0;
+      tsBatch.push({
+        monthKey: "2026-12",
+        workDate: dt,
+        classId: cls.id,
+        personType: "TEACHER",
+        targetKey: `TEACHER_${tId}`,
+        userId: null,
+        teacherId: tId,
+        status: gvAbsent ? AttendanceStatus.ABSENT_EXCUSED : AttendanceStatus.PRESENT,
+        isSubstitute: gvAbsent,
+        substituteName: gvAbsent ? teachers[(idx + 5) % teachers.length].fullName : null,
+        studentCountSnapshot: activeCnt,
+        note: gvAbsent ? "Có GV dạy thay" : null,
+        recordedById: kOanh.id,
+      });
+
+      if (cls.taId) {
+        const isTa01 = cls.taId === tas[0].id;
         const r = rand();
-        const attSt: AttendanceStatus =
-          r < 0.8 ? "PRESENT" : r < 0.9 ? "LATE" : r < 0.96 ? "ABSENT_EXCUSED" : "ABSENT_UNEXCUSED";
-        const isAbs = attSt === "ABSENT_EXCUSED" || attSt === "ABSENT_UNEXCUSED";
-        attBatch.push({
-          sessionId: sess.id,
-          studentId: sid,
-          status: attSt,
-          lateMinutes: attSt === "LATE" ? pick([5, 10, 15]) : null,
-          note: attSt === "ABSENT_EXCUSED" ? "Phụ huynh xin phép" : null,
-          recordedById: cls.taId || kOanh.id,
-        });
-        const comp = isAbs ? null : Math.floor(6 + rand() * 5);
-        hwBatch.push({
-          sessionId: sess.id,
-          studentId: sid,
-          status: isAbs
-            ? HomeworkStatus.COMPLETED
-            : comp! >= 10
-            ? HomeworkStatus.COMPLETED
-            : HomeworkStatus.INCOMPLETE,
-          completedCount: comp,
-          recordedById: cls.taId || kOanh.id,
+        const taSt: AttendanceStatus = isTa01
+          ? sIdx < 2
+            ? AttendanceStatus.ABSENT_UNEXCUSED
+            : AttendanceStatus.PRESENT
+          : r < 0.87
+          ? AttendanceStatus.PRESENT
+          : r < 0.94
+          ? AttendanceStatus.LATE
+          : r < 0.98
+          ? AttendanceStatus.ABSENT_EXCUSED
+          : AttendanceStatus.ABSENT_UNEXCUSED;
+
+        tsBatch.push({
+          monthKey: "2026-12",
+          workDate: dt,
+          classId: cls.id,
+          personType: "TA",
+          targetKey: `TA_${cls.taId}`,
+          userId: cls.taId,
+          teacherId: null,
+          status: taSt,
+          isSubstitute: false,
+          substituteName: null,
+          studentCountSnapshot: activeCnt,
+          note: taSt === AttendanceStatus.LATE ? "Trễ 10 phút" : null,
+          recordedById: cls.taId,
         });
       }
     }
+  }
 
-    const ex = await prisma.exam.create({
-      data: {
-        classId: cls.id,
-        title: "Kiểm tra thường xuyên số 1",
-        examType: "REGULAR",
-        examDate: new Date(today.getTime() - 7 * 24 * 3600 * 1000),
-        maxScore: 10,
-      },
-    });
+  for (let i = 0; i < sessionCreateRows.length; i += 1000) {
+    await prisma.classSession.createMany({ data: sessionCreateRows.slice(i, i + 1000) });
+  }
+  const dbSessions = await prisma.classSession.findMany({
+    select: { id: true, classId: true, taId: true, homeworkTotal: true },
+  });
+
+  const attBatch: Array<{
+    sessionId: string;
+    studentId: string;
+    status: AttendanceStatus;
+    lateMinutes: number | null;
+    note: string | null;
+    contactedParent: string | null;
+    contactReason: string | null;
+    recordedById: string;
+  }> = [];
+  const hwBatch: Array<{
+    sessionId: string;
+    studentId: string;
+    status: HomeworkStatus;
+    completedCount: number | null;
+    recordedById: string;
+  }> = [];
+
+  for (const sess of dbSessions) {
+    const sIds = activeStudentsByClass.get(sess.classId) || [];
+    const hwTotal = sess.homeworkTotal || 10;
+    const recBy = sess.taId || kOanh.id;
+
     for (const sid of sIds) {
-      const isAbsent = rand() < 0.05;
-      scoreBatch.push({
-        examId: ex.id,
+      const r = rand();
+      const attSt: AttendanceStatus =
+        r < 0.84 ? "PRESENT" : r < 0.92 ? "LATE" : r < 0.97 ? "ABSENT_EXCUSED" : "ABSENT_UNEXCUSED";
+      const isAbs = attSt === "ABSENT_EXCUSED" || attSt === "ABSENT_UNEXCUSED";
+
+      attBatch.push({
+        sessionId: sess.id,
         studentId: sid,
-        score: isAbsent ? null : Math.round((5 + rand() * 5) * 4) / 4,
-        isAbsent,
-        recordedById: cls.taId || kOanh.id,
+        status: attSt,
+        lateMinutes: attSt === "LATE" ? pick([5, 10, 15, 20]) : null,
+        note: null,
+        contactedParent: isAbs || attSt === "LATE" ? pick(["Ba", "Mẹ", "PH chính"]) : null,
+        contactReason:
+          attSt === "ABSENT_EXCUSED"
+            ? pick(["Học sinh bị sốt", "Bận việc gia đình", "Thi ở trường"])
+            : attSt === "LATE"
+            ? "Kẹt xe giờ tan tầm"
+            : attSt === "ABSENT_UNEXCUSED"
+            ? "Đã gọi PH nhắc nhở"
+            : null,
+        recordedById: recBy,
+      });
+
+      const comp = isAbs ? null : Math.min(hwTotal, Math.max(0, Math.round(hwTotal * (0.55 + rand() * 0.45))));
+      hwBatch.push({
+        sessionId: sess.id,
+        studentId: sid,
+        status: isAbs
+          ? HomeworkStatus.COMPLETED
+          : comp! >= hwTotal
+          ? HomeworkStatus.COMPLETED
+          : comp! === 0
+          ? HomeworkStatus.NOT_DONE
+          : HomeworkStatus.INCOMPLETE,
+        completedCount: comp,
+        recordedById: recBy,
+      });
+    }
+  }
+
+  console.log(
+    `Đang nạp 4 tuần cuối: ${dbSessions.length} buổi học, ${attBatch.length} lượt điểm danh, ${tsBatch.length} lượt chấm công...`
+  );
+  for (let i = 0; i < attBatch.length; i += 2000) {
+    await prisma.attendance.createMany({ data: attBatch.slice(i, i + 2000), skipDuplicates: true });
+  }
+  for (let i = 0; i < hwBatch.length; i += 2000) {
+    await prisma.homeworkRecord.createMany({ data: hwBatch.slice(i, i + 2000), skipDuplicates: true });
+  }
+  for (let i = 0; i < tsBatch.length; i += 2000) {
+    await prisma.workTimesheet.createMany({ data: tsBatch.slice(i, i + 2000), skipDuplicates: true });
+  }
+
+  // 12. Tạo điểm Kiểm tra thường xuyên + Thi Cuối kỳ 1 chi tiết từng câu cho TẤT CẢ 610 lớp!
+  //     - 3 buổi/tuần -> 2-3 cột KTTX + 1 Cuối kỳ 1
+  //     - 2 buổi/tuần -> 2 cột KTTX + 1 Cuối kỳ 1
+  //     - 1 buổi/tuần -> 1 cột KTTX + 1 Cuối kỳ 1
+  const examCreateRows: Array<{
+    classId: string;
+    title: string;
+    examType: string;
+    templateId: string | null;
+    examDate: Date;
+    maxScore: number;
+  }> = [];
+
+  for (let idx = 0; idx < allClasses.length; idx++) {
+    const cls = allClasses[idx];
+    const perWeek = cls.days.length;
+    const txCount = perWeek >= 3 ? (idx % 2 === 0 ? 3 : 2) : perWeek === 2 ? 2 : 1;
+
+    const txDates = [
+      new Date(2026, 9, 24, 12, 0, 0, 0), // 24/10
+      new Date(2026, 10, 14, 12, 0, 0, 0), // 14/11
+      new Date(2026, 11, 5, 12, 0, 0, 0), // 05/12
+    ];
+    for (let k = 1; k <= txCount; k++) {
+      examCreateRows.push({
+        classId: cls.id,
+        title: `Kiểm tra thường xuyên số ${k} (HK1)`,
+        examType: "REGULAR",
+        templateId: null,
+        examDate: txDates[k - 1],
+        maxScore: 10,
       });
     }
 
-    if (mau4) {
-      await prisma.exam.create({
-        data: {
-          classId: cls.id,
-          title: "Thi Cuối khóa Học kỳ II (Mẫu 4 phần)",
-          examType: "FINAL",
-          templateId: mau4.id,
-          examDate: today,
-          maxScore: 10,
-        },
-      });
+    const tplCode = pickFinalTemplateCode(cls.subjectCode, cls.grade);
+    const tplId = templateIdByCode.get(tplCode) || null;
+    examCreateRows.push({
+      classId: cls.id,
+      title: "Thi Cuối Học kỳ 1 (2026 - 2027)",
+      examType: "FINAL",
+      templateId: tplId,
+      examDate: new Date(2026, 11, 26, 12, 0, 0, 0), // 26/12/2026
+      maxScore: 10,
+    });
+  }
+
+  for (let i = 0; i < examCreateRows.length; i += 1000) {
+    await prisma.exam.createMany({ data: examCreateRows.slice(i, i + 1000) });
+  }
+
+  const dbExams = await prisma.exam.findMany({
+    select: {
+      id: true,
+      classId: true,
+      examType: true,
+      template: { select: { code: true } },
+    },
+  });
+  const classTaMap = new Map(allClasses.map((c) => [c.id, c.taId]));
+
+  const scoreBatch: Array<{
+    examId: string;
+    studentId: string;
+    score: number | null;
+    detailsJson: string | null;
+    isAbsent: boolean;
+    note: string | null;
+    recordedById: string;
+  }> = [];
+
+  for (const ex of dbExams) {
+    const sIds = activeStudentsByClass.get(ex.classId) || [];
+    const recBy = classTaMap.get(ex.classId) || kOanh.id;
+    const tplStruct = ex.template?.code ? templateStructByCode.get(ex.template.code) : null;
+
+    for (const sid of sIds) {
+      // ~6% HS vắng kiểm tra thường xuyên hoặc vắng thi cuối kỳ 1
+      const isAbsent = rand() < 0.06;
+      if (isAbsent) {
+        scoreBatch.push({
+          examId: ex.id,
+          studentId: sid,
+          score: null,
+          detailsJson: null,
+          isAbsent: true,
+          note: "Vắng kiểm tra / vắng thi",
+          recordedById: recBy,
+        });
+        continue;
+      }
+
+      if (tplStruct) {
+        const details: Record<string, number> = {};
+        let total = 0;
+        // Học lực ngẫu nhiên của HS (từ 0.45 -> 0.98) để phân hóa điểm tự nhiên
+        const ability = 0.48 + rand() * 0.5;
+        for (const sec of tplStruct.sections) {
+          for (const q of sec.questions) {
+            let val = 0;
+            if (q.maxScore <= 0.5) {
+              // Trắc nghiệm / Điền đáp số / TLN: đúng trọn điểm hoặc 0 (hoặc 0.25)
+              val = rand() < ability ? q.maxScore : 0;
+            } else {
+              // Đúng/Sai hoặc Tự luận: làm tròn theo bước 0.25
+              const raw = q.maxScore * Math.min(1, Math.max(0, ability + (rand() - 0.5) * 0.35));
+              val = Math.min(q.maxScore, Math.round(raw * 4) / 4);
+            }
+            details[q.key] = val;
+            total += val;
+          }
+        }
+        scoreBatch.push({
+          examId: ex.id,
+          studentId: sid,
+          score: Number(total.toFixed(2)),
+          detailsJson: JSON.stringify(details),
+          isAbsent: false,
+          note: null,
+          recordedById: recBy,
+        });
+      } else {
+        const sc = Math.round((4.5 + rand() * 5.5) * 4) / 4;
+        scoreBatch.push({
+          examId: ex.id,
+          studentId: sid,
+          score: Math.min(10, sc),
+          detailsJson: null,
+          isAbsent: false,
+          note: null,
+          recordedById: recBy,
+        });
+      }
     }
   }
 
-  for (let i = 0; i < attBatch.length; i += 1000) {
-    await prisma.attendance.createMany({ data: attBatch.slice(i, i + 1000), skipDuplicates: true });
-  }
-  for (let i = 0; i < hwBatch.length; i += 1000) {
-    await prisma.homeworkRecord.createMany({ data: hwBatch.slice(i, i + 1000), skipDuplicates: true });
-  }
-  for (let i = 0; i < scoreBatch.length; i += 1000) {
-    await prisma.examScore.createMany({ data: scoreBatch.slice(i, i + 1000), skipDuplicates: true });
+  console.log(`Đang nạp điểm thi cuối HK1: ${dbExams.length} cột điểm, ${scoreBatch.length} bản ghi điểm...`);
+  for (let i = 0; i < scoreBatch.length; i += 2000) {
+    await prisma.examScore.createMany({ data: scoreBatch.slice(i, i + 2000), skipDuplicates: true });
   }
 
-  // 12. Lịch họp 2 tuần/lần + Báo cáo họp 170 TG + Chấm công + Thông báo + Cảnh báo
+  // 13. Lịch họp 2 tuần/lần + Báo cáo họp 170 TG + Cài đặt cảnh báo + Thông báo
   const campusIds = campusList.map((c) => c.id);
   const meetingOffsets = [-28, -14, 0, 14];
   const meetAttBatch = [];
@@ -935,7 +1204,7 @@ async function main() {
     const dt = new Date(today.getTime() + meetingOffsets[i] * 24 * 3600 * 1000);
     const m = await prisma.meeting.create({
       data: {
-        title: `Họp Trợ giảng định kỳ (Kỳ ${i + 1})`,
+        title: `Họp Trợ giảng định kỳ HK1 (Kỳ ${i + 1})`,
         meetingDate: dt,
         startTime: "09:00",
         endTime: "10:30",
@@ -972,66 +1241,11 @@ async function main() {
     ],
   });
 
-  const curMonthKey = today.toISOString().slice(0, 7);
-  const tsBatch = [];
-  for (let idx = 0; idx < sampleActivityClasses.length; idx++) {
-    const cls = sampleActivityClasses[idx];
-    const tId = teachers[idx % teachers.length].id;
-    for (let d = 1; d <= 4; d++) {
-      const wd = new Date(today.getFullYear(), today.getMonth(), Math.max(1, today.getDate() - d * 2), 12, 0, 0, 0);
-      if (wd.toISOString().slice(0, 7) !== curMonthKey) continue;
-      const gvAbsent = idx % 6 === 0 && d === 1;
-      tsBatch.push({
-        monthKey: curMonthKey,
-        workDate: wd,
-        classId: cls.id,
-        personType: "TEACHER",
-        targetKey: `TEACHER_${tId}`,
-        userId: null,
-        teacherId: tId,
-        status: gvAbsent ? AttendanceStatus.ABSENT_EXCUSED : AttendanceStatus.PRESENT,
-        isSubstitute: gvAbsent,
-        substituteName: gvAbsent ? teachers[(idx + 5) % teachers.length].fullName : null,
-        note: gvAbsent ? "Có GV dạy thay" : null,
-        recordedById: kOanh.id,
-      });
-
-      if (cls.taId) {
-        const isTa01 = cls.taId === tas[0].id;
-        const r = rand();
-        const taSt: AttendanceStatus = isTa01
-          ? d <= 2
-            ? AttendanceStatus.ABSENT_UNEXCUSED
-            : AttendanceStatus.PRESENT
-          : r < 0.86
-          ? AttendanceStatus.PRESENT
-          : r < 0.93
-          ? AttendanceStatus.LATE
-          : AttendanceStatus.ABSENT_EXCUSED;
-        tsBatch.push({
-          monthKey: curMonthKey,
-          workDate: wd,
-          classId: cls.id,
-          personType: "TA",
-          targetKey: `TA_${cls.taId}`,
-          userId: cls.taId,
-          teacherId: null,
-          status: taSt,
-          isSubstitute: false,
-          substituteName: null,
-          note: null,
-          recordedById: cls.taId,
-        });
-      }
-    }
-  }
-  await prisma.workTimesheet.createMany({ data: tsBatch, skipDuplicates: true });
-
   await prisma.announcement.create({
     data: {
-      title: "Thông báo vận hành HK2 TITAN EDUCATION (610 lớp — 170 Trợ giảng — 4.000 HS)",
+      title: "Thông báo tổng kết cuối Học kỳ 1 — TITAN EDUCATION (610 lớp, 170 TG, 4.000 HS)",
       content:
-        "Chào toàn thể 170 Trợ giảng TITAN EDUCATION,\n\n1. Lịch học toàn bộ 610 lớp HK2 đã được chuẩn hóa 100% theo quy tắc ca học chính thức.\n2. Vui lòng chấm công ca làm việc mỗi ngày, nhập BTVN theo số lượng bài và hoàn tất thẻ Gọi Phụ huynh hàng tháng.\n3. Mã PIN điểm danh họp định kỳ hôm nay là 2468.\n\nTrân trọng,\nPhòng Giáo vụ.",
+        "Chào toàn thể 170 Trợ giảng TITAN EDUCATION,\n\n1. Học kỳ 1 kết thúc ngày 31/12/2026. Vui lòng rà soát đủ điểm danh, BTVN, chấm công và bảng điểm cuối kỳ 1 theo đúng biểu mẫu.\n2. Khi chấm công, hệ thống tự động ghi nhận sĩ số học sinh đang theo học để tính lương cuối tháng.\n3. Mã PIN điểm danh họp định kỳ hôm nay là 2468.\n\nTrân trọng,\nPhòng Giáo vụ.",
       priority: "IMPORTANT",
       createdById: vGiau.id,
     },

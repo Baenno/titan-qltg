@@ -161,6 +161,113 @@ export const DEFAULT_EXAM_TEMPLATES: Array<{
       ],
     },
   },
+  {
+    code: "MAU_TN_DS_TL",
+    name: "Mẫu 5: Toán 10 (TN 3đ + Đ/S 4đ + Tự luận 3đ)",
+    description: "12 câu Trắc nghiệm (0,25đ) + 4 câu Đúng/Sai (1đ) + 6 ý Tự luận (0,5đ)",
+    structure: {
+      maxScore: 10,
+      sections: [
+        {
+          key: "nlc",
+          label: "TRẮC NGHIỆM",
+          summaryLabel: "Trắc nghiệm",
+          color: "orange",
+          questions: Array.from({ length: 12 }, (_, i) => ({
+            key: `q_${i + 1}`,
+            label: String(i + 1),
+            maxScore: 0.25,
+          })),
+        },
+        {
+          key: "ds",
+          label: "ĐÚNG SAI",
+          summaryLabel: "Đúng/Sai",
+          color: "pink",
+          questions: [13, 14, 15, 16].map((n) => ({
+            key: `q_${n}`,
+            label: String(n),
+            maxScore: 1,
+          })),
+        },
+        {
+          key: "tl",
+          label: "TỰ LUẬN",
+          summaryLabel: "Tự luận",
+          color: "sky",
+          questions: ["17a", "17b", "18a", "18b", "19a", "19b"].map((lbl) => ({
+            key: `tl_${lbl}`,
+            label: lbl,
+            maxScore: 0.5,
+          })),
+        },
+      ],
+    },
+  },
+  {
+    code: "MAU_TN_DS_TLN",
+    name: "Mẫu 6: Khối 12 (TN 3đ + Đ/S 4đ + Trả lời ngắn 3đ)",
+    description: "12 câu Trắc nghiệm (0,25đ) + 4 câu Đúng/Sai (1đ) + 6 câu Trả lời ngắn (0,5đ)",
+    structure: {
+      maxScore: 10,
+      sections: [
+        {
+          key: "nlc",
+          label: "TRẮC NGHIỆM",
+          summaryLabel: "Trắc nghiệm",
+          color: "orange",
+          questions: Array.from({ length: 12 }, (_, i) => ({
+            key: `q_${i + 1}`,
+            label: String(i + 1),
+            maxScore: 0.25,
+          })),
+        },
+        {
+          key: "ds",
+          label: "ĐÚNG SAI",
+          summaryLabel: "Đúng/Sai",
+          color: "pink",
+          questions: [13, 14, 15, 16].map((n) => ({
+            key: `q_${n}`,
+            label: String(n),
+            maxScore: 1,
+          })),
+        },
+        {
+          key: "tln",
+          label: "TRẢ LỜI NGẮN",
+          summaryLabel: "Trả lời ngắn",
+          color: "amber",
+          questions: [17, 18, 19, 20, 21, 22].map((n) => ({
+            key: `q_${n}`,
+            label: String(n),
+            maxScore: 0.5,
+          })),
+        },
+      ],
+    },
+  },
+  {
+    code: "MAU_DDS_IQ",
+    name: "Mẫu 7: Toán IQ (100% Điền đáp số - 20 câu)",
+    description: "20 câu Điền đáp số, mỗi câu 0,5 điểm (Tổng 10 điểm)",
+    structure: {
+      maxScore: 10,
+      sections: [
+        {
+          key: "dds",
+          label: "ĐIỀN ĐÁP SỐ",
+          summaryLabel: "Điền đáp số",
+          color: "amber",
+          questions: Array.from({ length: 20 }, (_, i) => ({
+            key: `dds_${i + 1}`,
+            label: String(i + 1),
+            maxScore: 0.5,
+          })),
+        },
+      ],
+    },
+  },
 ];
 
 export function parseTemplateStructure(json: string): ExamTemplateStructure {
