@@ -11,11 +11,12 @@ import {
 } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { parseDaysOfWeek, parseTimeRange } from "../src/lib/class-parser";
+import { resolveOfficialSchedule, SUBJECT_SHIFT_RULES } from "../src/lib/schedule-rules";
+import { DEFAULT_EXAM_TEMPLATES } from "../src/lib/exam-templates";
 
 const prisma = new PrismaClient();
 
-// Bộ sinh số giả ngẫu nhiên ổn định (100% dữ liệu ảo, không dùng bất kỳ dữ liệu thật nào)
-let seedVal = 20261230;
+let seedVal = 20261231;
 function rand() {
   seedVal = (seedVal * 1664525 + 1013904223) % 4294967296;
   return seedVal / 4294967296;
@@ -43,25 +44,37 @@ const UNIVERSITIES = [
   "ĐH Kinh tế (Demo)",
   "ĐH Ngoại ngữ (Demo)",
 ];
-const MAJORS = ["Sư phạm Toán", "Toán ứng dụng", "Vật lý học", "Hóa học", "Sinh học", "Ngôn ngữ Anh"];
-
-const SCHEDULES = [
-  { days: "2 - 4 - 6", time: "17:45 - 19:15", shift: "A" },
-  { days: "3 - 5 - 7", time: "17:45 - 19:15", shift: "B" },
-  { days: "2 - 4", time: "19:15 - 20:45", shift: "D" },
-  { days: "3 - 5", time: "17:45 - 19:15", shift: "F" },
-  { days: "7", time: "13:30 - 17:30", shift: "U7" },
-  { days: "7", time: "15:00 - 17:00", shift: "P" },
-  { days: "CN", time: "09:00 - 11:00", shift: "CN_S" },
-  { days: "CN", time: "14:00 - 16:00", shift: "PCN" },
-];
+const MAJORS = ["Sư phạm Toán", "Toán ứng dụng", "Vật lý học", "Hóa học", "Ngôn ngữ Anh", "Sư phạm Văn"];
 
 function genName(isMale: boolean) {
   return `${pick(LAST_NAMES)} ${pick(isMale ? MID_M : MID_F)} ${pick(isMale ? FIRST_M : FIRST_F)}`;
 }
 
+function toMinutes(hhmm: string | null): number {
+  if (!hhmm) return 0;
+  const [h, m] = hhmm.split(":").map(Number);
+  return (h || 0) * 60 + (m || 0);
+}
+
+function hasScheduleConflict(
+  existing: Array<{ days: number[]; start: number; end: number }>,
+  days: number[],
+  start: number,
+  end: number
+): boolean {
+  for (const ex of existing) {
+    const shareDay = days.some((d) => ex.days.includes(d));
+    if (shareDay && start < ex.end && end > ex.start) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function wipeAllData() {
   console.log("Đang xóa sạch toàn bộ dữ liệu cũ...");
+  await prisma.parentCallLog.deleteMany();
+  await prisma.parentCallCampaign.deleteMany();
   await prisma.announcementRead.deleteMany();
   await prisma.announcement.deleteMany();
   await prisma.workTimesheet.deleteMany();
@@ -73,6 +86,7 @@ async function wipeAllData() {
   await prisma.task.deleteMany();
   await prisma.examScore.deleteMany();
   await prisma.exam.deleteMany();
+  await prisma.examTemplate.deleteMany();
   await prisma.homeworkRecord.deleteMany();
   await prisma.attendance.deleteMany();
   await prisma.classSession.deleteMany();
@@ -93,7 +107,7 @@ async function wipeAllData() {
 }
 
 async function main() {
-  console.log("=== KHỞI TẠO BỘ DỮ LIỆU GIẢ ĐỊNH 4.000 HỌC SINH (100% ẢO) - TITAN EDUCATION ===");
+  console.log("=== KHỞI TẠO DỮ LIỆU GIẢ ĐỊNH: 4.000 HS, 150 TG, TKB CHUẨN (BỎ MÔN SINH) ===");
   await wipeAllData();
 
   const hash = (pw: string) => bcrypt.hashSync(pw, 10);
@@ -103,7 +117,7 @@ async function main() {
   const pwTuvan = hash("Tuvan@123");
   const pwTA = hash("Trogiang@123");
 
-  // 1. Tạo 5 Cơ sở
+  // 1. 5 Cơ sở
   const campusesDef = [
     { code: "PNT", name: "Phạm Ngọc Thạch (TSC)", classPrefix: "", minGrade: 1, maxGrade: 9 },
     { code: "DBP", name: "Điện Biên Phủ", classPrefix: "", minGrade: 10, maxGrade: 12 },
@@ -112,14 +126,14 @@ async function main() {
     { code: "GV", name: "Gò Vấp", classPrefix: "3", minGrade: 1, maxGrade: 12 },
   ];
   const campusMap = new Map<string, string>();
-  const campusList: Array<{ id: string; code: string; name: string; classPrefix: string; minGrade: number; maxGrade: number }> = [];
+  const campusList: Array<{ id: string; code: string; name: string; classPrefix: string }> = [];
   for (const c of campusesDef) {
     const rec = await prisma.campus.create({ data: c });
     campusMap.set(rec.code, rec.id);
     campusList.push(rec);
   }
 
-  // 2. Tạo 10 Môn học
+  // 2. 9 Môn học (ĐÃ BỎ MÔN SINH HỌC)
   const subjectsDef = [
     { code: "T", name: "Toán" },
     { code: "L", name: "Vật Lý" },
@@ -127,7 +141,6 @@ async function main() {
     { code: "E", name: "Tiếng Anh" },
     { code: "IQ", name: "Toán Tư Duy (IQ)" },
     { code: "KH", name: "Khoa Học Tự Nhiên" },
-    { code: "SH", name: "Sinh Học" },
     { code: "V", name: "Ngữ Văn" },
     { code: "C", name: "Toán Chuyên (PNT)" },
     { code: "CHUYEN", name: "Toán Chuyên / Nâng cao" },
@@ -138,7 +151,7 @@ async function main() {
     subjectMap.set(rec.code, rec.id);
   }
 
-  // 3. Tạo 16 Tài khoản Quản trị / Giáo vụ / Tổ Quản lý / Tư vấn
+  // 3. 16 Tài khoản Quản trị / Giáo vụ / Tổ Quản lý / Tư vấn
   const admin = await prisma.user.create({
     data: {
       email: "admin@titan.edu.vn",
@@ -150,7 +163,6 @@ async function main() {
     },
   });
 
-  // 3 Phòng Giáo vụ: V.Giau, K.Oanh, H.Anh
   const vGiau = await prisma.user.create({
     data: {
       email: "v.giau@titan.edu.vn",
@@ -182,7 +194,6 @@ async function main() {
     },
   });
 
-  // 7 Tổ Quản lý: Đ.Linh, M.Nhân, P.Thao, P.Thuy, N.Sang, T.Dieu, A.Tuan
   const mgDefs = [
     { key: "dLinh", email: "d.linh@titan.edu.vn", fullName: "Đ.Linh (Tổ Quản lý)", phone: "0900000021" },
     { key: "mNhan", email: "m.nhan@titan.edu.vn", fullName: "M.Nhân (Tổ Quản lý)", phone: "0900000022" },
@@ -207,7 +218,6 @@ async function main() {
     mgMap.set(m.key, u.id);
   }
 
-  // 5 Tài khoản Tư vấn cơ sở
   const tvDefs = [
     { campusCode: "PNT", email: "tuvan.pnt@titan.edu.vn", fullName: "Tuvan.PNT (Phạm Ngọc Thạch)", phone: "0900000031" },
     { campusCode: "DBP", email: "tuvan.dbp@titan.edu.vn", fullName: "Tuvan.DBP (Điện Biên Phủ)", phone: "0900000032" },
@@ -230,103 +240,90 @@ async function main() {
     tvScopes.push({ managerId: u.id, campusId: campusMap.get(tv.campusCode)! });
   }
 
-  // 4. Thiết lập chính xác 100% quy tắc Phân công Quản lý (ManagerScope)
+  // 4. Quy tắc Phân công Quản lý (bỏ môn Sinh học)
   const C = (code: string) => campusMap.get(code)!;
   const S = (code: string) => subjectMap.get(code)!;
+  const fourBranches = [C("PNT"), C("XH"), C("DBP"), C("LDH")];
 
   const koanhHanhRules = (managerId: string) => [
-    // IQ lớp 2, lớp 3 tất cả cơ sở
     { managerId, subjectId: S("IQ"), minGrade: 2, maxGrade: 3 },
-    // IQ lớp 4, lớp 5 chi nhánh Gò Vấp
     { managerId, campusId: C("GV"), subjectId: S("IQ"), minGrade: 4, maxGrade: 5 },
-    // Sinh học tất cả cơ sở
-    { managerId, subjectId: S("SH") },
-    // Anh văn tất cả cơ sở
     { managerId, subjectId: S("E") },
-    // KHTN, Lý, Hóa chi nhánh Gò Vấp
     { managerId, campusId: C("GV"), subjectId: S("KH") },
     { managerId, campusId: C("GV"), subjectId: S("L") },
     { managerId, campusId: C("GV"), subjectId: S("H") },
-    // Lớp không có trợ giảng tất cả cơ sở
     { managerId, onlyNoTA: true },
   ];
-
-  const fourBranches = [C("PNT"), C("XH"), C("DBP"), C("LDH")];
 
   await prisma.managerScope.createMany({
     data: [
       ...koanhHanhRules(kOanh.id),
       ...koanhHanhRules(hAnh.id),
-      // Đ.Linh: Toán 6-12 Xuân Hồng + Toán Chuyên/Nâng cao 6-12 Gò Vấp
       { managerId: mgMap.get("dLinh")!, campusId: C("XH"), subjectId: S("T"), minGrade: 6, maxGrade: 12 },
       { managerId: mgMap.get("dLinh")!, campusId: C("XH"), subjectId: S("CHUYEN"), minGrade: 6, maxGrade: 12 },
       { managerId: mgMap.get("dLinh")!, campusId: C("GV"), subjectId: S("CHUYEN"), minGrade: 6, maxGrade: 12, onlySpecialized: true },
-      // M.Nhân: KHTN 6 & 9, Vật lý 10-12 tại PNT, XH, DBP, LDH
       ...fourBranches.map((cid) => ({ managerId: mgMap.get("mNhan")!, campusId: cid, subjectId: S("KH"), minGrade: 6, maxGrade: 6 })),
       ...fourBranches.map((cid) => ({ managerId: mgMap.get("mNhan")!, campusId: cid, subjectId: S("KH"), minGrade: 9, maxGrade: 9 })),
       ...fourBranches.map((cid) => ({ managerId: mgMap.get("mNhan")!, campusId: cid, subjectId: S("L"), minGrade: 10, maxGrade: 12 })),
-      // P.Thao: Toán 6, 7 Phạm Ngọc Thạch
       { managerId: mgMap.get("pThao")!, campusId: C("PNT"), subjectId: S("T"), minGrade: 6, maxGrade: 7 },
       { managerId: mgMap.get("pThao")!, campusId: C("PNT"), subjectId: S("C"), minGrade: 6, maxGrade: 7 },
-      // P.Thuy: KHTN 7, 8 và Hóa 10-12 tại PNT, XH, DBP, LDH
       ...fourBranches.map((cid) => ({ managerId: mgMap.get("pThuy")!, campusId: cid, subjectId: S("KH"), minGrade: 7, maxGrade: 8 })),
       ...fourBranches.map((cid) => ({ managerId: mgMap.get("pThuy")!, campusId: cid, subjectId: S("H"), minGrade: 10, maxGrade: 12 })),
-      // N.Sang: Toán 9 PNT và Toán 12 DBP
       { managerId: mgMap.get("nSang")!, campusId: C("PNT"), subjectId: S("T"), minGrade: 9, maxGrade: 9 },
       { managerId: mgMap.get("nSang")!, campusId: C("PNT"), subjectId: S("C"), minGrade: 9, maxGrade: 9 },
       { managerId: mgMap.get("nSang")!, campusId: C("DBP"), subjectId: S("T"), minGrade: 12, maxGrade: 12 },
       { managerId: mgMap.get("nSang")!, campusId: C("DBP"), subjectId: S("CHUYEN"), minGrade: 12, maxGrade: 12 },
-      // T.Dieu: Toán 8 PNT, Toán IQ 4-5 & Toán 6-12 Lê Đại Hành
       { managerId: mgMap.get("tDieu")!, campusId: C("PNT"), subjectId: S("T"), minGrade: 8, maxGrade: 8 },
       { managerId: mgMap.get("tDieu")!, campusId: C("PNT"), subjectId: S("C"), minGrade: 8, maxGrade: 8 },
       { managerId: mgMap.get("tDieu")!, campusId: C("LDH"), subjectId: S("IQ"), minGrade: 4, maxGrade: 5 },
       { managerId: mgMap.get("tDieu")!, campusId: C("LDH"), subjectId: S("T"), minGrade: 6, maxGrade: 12 },
       { managerId: mgMap.get("tDieu")!, campusId: C("LDH"), subjectId: S("CHUYEN"), minGrade: 6, maxGrade: 12 },
-      // A.Tuan: Toán 10, 11 DBP và Toán IQ 4, 5 Phạm Ngọc Thạch (TSC)
       { managerId: mgMap.get("aTuan")!, campusId: C("DBP"), subjectId: S("T"), minGrade: 10, maxGrade: 11 },
       { managerId: mgMap.get("aTuan")!, campusId: C("DBP"), subjectId: S("CHUYEN"), minGrade: 10, maxGrade: 11 },
       { managerId: mgMap.get("aTuan")!, campusId: C("PNT"), subjectId: S("IQ"), minGrade: 4, maxGrade: 5 },
-      // 5 Tư vấn cơ sở
       ...tvScopes,
     ],
   });
 
-  // 5. Tạo 40 Trợ giảng ảo & 40 Giáo viên ảo (100% ngẫu nhiên)
-  const tas: Array<{ id: string; fullName: string; email: string }> = [];
-  for (let i = 1; i <= 40; i++) {
-    const idx = String(i).padStart(2, "0");
-    const u = await prisma.user.create({
-      data: {
-        email: `ta${idx}@demo.titan.local`,
-        passwordHash: pwTA,
-        fullName: `TG.${idx} ${genName(i % 2 === 1)}`,
-        phone: `09010000${idx}`,
-        role: Role.TA,
-        mustChangePassword: false,
-        birthYear: 2002 + (i % 4),
-        university: pick(UNIVERSITIES),
-        major: pick(MAJORS),
-        permanentAddress: "TP. Hồ Chí Minh (Demo)",
-        temporaryAddress: "TP. Hồ Chí Minh (Demo)",
-      },
+  // 5. Tạo 150 Trợ giảng ảo (dùng createMany cho cực nhanh) + 60 Giáo viên ảo
+  const taCreateRows = [];
+  for (let i = 1; i <= 150; i++) {
+    const idx = i < 100 ? String(i).padStart(2, "0") : String(i);
+    const pad3 = String(i).padStart(3, "0");
+    taCreateRows.push({
+      email: `ta${idx}@demo.titan.local`,
+      passwordHash: pwTA,
+      fullName: `TG.${pad3} ${genName(i % 2 === 1)}`,
+      phone: `0901000${pad3}`,
+      role: Role.TA,
+      mustChangePassword: false,
+      birthYear: 2001 + (i % 5),
+      university: pick(UNIVERSITIES),
+      major: pick(MAJORS),
+      permanentAddress: "TP. Hồ Chí Minh (Demo)",
+      temporaryAddress: `Quận ${1 + (i % 12)}, TP.HCM (Demo)`,
     });
-    tas.push({ id: u.id, fullName: u.fullName, email: u.email });
   }
+  await prisma.user.createMany({ data: taCreateRows });
+  const tas = await prisma.user.findMany({
+    where: { role: Role.TA },
+    select: { id: true, fullName: true, email: true },
+    orderBy: { phone: "asc" },
+  });
 
-  const teachers: Array<{ id: string; fullName: string }> = [];
-  for (let i = 1; i <= 40; i++) {
+  const teacherCreateRows = [];
+  for (let i = 1; i <= 60; i++) {
     const idx = String(i).padStart(2, "0");
-    const t = await prisma.teacher.create({
-      data: {
-        fullName: `GV.${idx} ${genName(i % 2 === 0)}`,
-        phone: `09020000${idx}`,
-        email: `gv${idx}@demo.titan.local`,
-      },
+    teacherCreateRows.push({
+      fullName: `GV.${idx} ${genName(i % 2 === 0)}`,
+      phone: `09020000${idx}`,
+      email: `gv${idx}@demo.titan.local`,
     });
-    teachers.push({ id: t.id, fullName: t.fullName });
   }
+  await prisma.teacher.createMany({ data: teacherCreateRows });
+  const teachers = await prisma.teacher.findMany({ orderBy: { fullName: "asc" } });
 
-  // 6. Tạo Học kỳ hiện tại (Tuần 1 cách đây 2 tuần)
+  // 6. Học kỳ hiện tại
   const today = new Date();
   const week1Start = new Date(today);
   const diffMon = today.getDay() === 0 ? -6 : 1 - today.getDay();
@@ -342,148 +339,219 @@ async function main() {
     },
   });
 
-  // 7. Tạo ~190 Lớp học ảo phủ đủ 5 cơ sở, mọi khối/môn trong bảng phân công,
-  //    và đảm bảo MỖI cơ sở + MỖI thành viên Tổ Quản lý đều có lớp KHÔNG CÓ TRỢ GIẢNG!
-  interface ClassSpec {
+  // 7. Sinh ~275 Lớp học theo ĐÚNG 100% quy tắc TKB chính thức
+  interface ClassBlueprint {
+    code: string;
     campusCode: string;
     subjectCode: string;
     grade: number;
+    shiftCode: string | null;
+    sectionNo: string | null;
     isSpecialized: boolean;
     noTA: boolean;
-    section: number;
   }
 
-  const specs: ClassSpec[] = [];
-  const addClass = (
+  const blueprints: ClassBlueprint[] = [];
+  const usedCodes = new Set<string>();
+
+  const pushExact = (
+    code: string,
     campusCode: string,
     subjectCode: string,
     grade: number,
-    opts?: { spec?: boolean; noTA?: boolean; count?: number }
+    opts?: { spec?: boolean; noTA?: boolean; shift?: string | null }
   ) => {
-    const cnt = opts?.count ?? 1;
-    for (let s = 1; s <= cnt; s++) {
-      specs.push({
-        campusCode,
-        subjectCode,
-        grade,
-        isSpecialized: Boolean(opts?.spec || subjectCode === "C" || subjectCode === "CHUYEN"),
-        noTA: Boolean(opts?.noTA && s === cnt),
-        section: s,
-      });
-    }
+    if (usedCodes.has(code)) return;
+    usedCodes.add(code);
+    blueprints.push({
+      code,
+      campusCode,
+      subjectCode,
+      grade,
+      shiftCode: opts?.shift ?? null,
+      sectionNo: null,
+      isSpecialized: Boolean(opts?.spec || subjectCode === "C" || subjectCode === "CHUYEN"),
+      noTA: Boolean(opts?.noTA),
+    });
   };
 
-  // --- Phạm Ngọc Thạch (PNT: Khối 1–9) ---
-  addClass("PNT", "IQ", 2, { count: 2 });
-  addClass("PNT", "IQ", 3, { count: 2 });
-  addClass("PNT", "IQ", 4, { count: 2, noTA: true }); // A.Tuan có lớp không TG
-  addClass("PNT", "IQ", 5, { count: 2 });
-  addClass("PNT", "T", 6, { count: 3, noTA: true });  // P.Thao có lớp không TG
-  addClass("PNT", "T", 7, { count: 3 });
-  addClass("PNT", "C", 7, { spec: true });
-  addClass("PNT", "T", 8, { count: 3, noTA: true });  // T.Dieu có lớp không TG
-  addClass("PNT", "T", 9, { count: 3, noTA: true });  // N.Sang có lớp không TG
-  addClass("PNT", "C", 9, { spec: true });
-  addClass("PNT", "KH", 6, { count: 2, noTA: true }); // M.Nhân có lớp không TG
-  addClass("PNT", "KH", 7, { count: 2, noTA: true }); // P.Thuy có lớp không TG
-  addClass("PNT", "KH", 8, { count: 2 });
-  addClass("PNT", "KH", 9, { count: 2 });
-  addClass("PNT", "E", 6, { count: 2 });
-  addClass("PNT", "E", 8, { count: 2 });
-  addClass("PNT", "E", 9, { spec: true });
-  addClass("PNT", "V", 8, { count: 2 });
-  addClass("PNT", "SH", 8, { count: 1 });
-  addClass("PNT", "SH", 9, { count: 1 });
+  const pushRegular = (
+    campusCode: string,
+    subjectCode: string,
+    grade: number,
+    shifts: string[],
+    opts?: { sectionsPerShift?: number; noTALast?: boolean }
+  ) => {
+    const campus = campusList.find((c) => c.code === campusCode)!;
+    const secCount = opts?.sectionsPerShift ?? 1;
+    shifts.forEach((sh, sIdx) => {
+      for (let sec = 1; sec <= secCount; sec++) {
+        const sep = /\d$/.test(sh) ? "." : "";
+        const suffix = secCount === 1 ? "" : `${sep}${sec}`;
+        const code = `${campus.classPrefix}${subjectCode}${grade}${sh}${suffix}`;
+        if (usedCodes.has(code)) continue;
+        usedCodes.add(code);
+        blueprints.push({
+          code,
+          campusCode,
+          subjectCode,
+          grade,
+          shiftCode: sh,
+          sectionNo: secCount === 1 ? null : String(sec),
+          isSpecialized: false,
+          noTA: Boolean(opts?.noTALast && sIdx === shifts.length - 1 && sec === secCount),
+        });
+      }
+    });
+  };
 
-  // --- Điện Biên Phủ (DBP: Khối 10–12) ---
-  addClass("DBP", "T", 10, { count: 4, noTA: true }); // A.Tuan có lớp không TG
-  addClass("DBP", "CHUYEN", 10, { spec: true });
-  addClass("DBP", "T", 11, { count: 4 });
-  addClass("DBP", "T", 12, { count: 4, noTA: true }); // N.Sang có lớp không TG
-  addClass("DBP", "L", 10, { count: 3 });
-  addClass("DBP", "L", 11, { count: 3, noTA: true }); // M.Nhân có lớp không TG
-  addClass("DBP", "L", 12, { count: 3 });
-  addClass("DBP", "H", 10, { count: 3 });
-  addClass("DBP", "H", 11, { count: 3, noTA: true }); // P.Thuy có lớp không TG
-  addClass("DBP", "H", 12, { count: 3 });
-  addClass("DBP", "E", 10, { count: 2 });
-  addClass("DBP", "E", 11, { count: 2 });
-  addClass("DBP", "E", 12, { count: 2 });
-  addClass("DBP", "SH", 10, { count: 2 });
-  addClass("DBP", "SH", 12, { count: 2 });
-  addClass("DBP", "V", 12, { count: 2 });
+  // --- Đưa toàn bộ Bảng 2 (các lớp cố định lịch) ---
+  pushExact("10 CHUYÊN", "DBP", "CHUYEN", 10, { spec: true });
+  pushExact("T10G1", "DBP", "T", 10, { shift: "G" });
+  pushExact("T10G2", "DBP", "T", 10, { shift: "G" });
 
-  // --- Xuân Hồng (XH: Khối 1–12) ---
-  addClass("XH", "IQ", 2, { count: 1 });
-  addClass("XH", "IQ", 3, { count: 2 });
-  addClass("XH", "IQ", 4, { count: 2 });
-  addClass("XH", "IQ", 5, { count: 1 });
-  for (const g of [6, 7, 8, 9, 10, 11, 12]) {
-    addClass("XH", "T", g, { count: 2, noTA: g === 8 }); // Đ.Linh có lớp không TG
+  // Toán Chuyên PNT (6C1..9C4)
+  pushExact("6C1", "PNT", "C", 6, { spec: true });
+  pushExact("6C2", "PNT", "C", 6, { spec: true });
+  pushExact("6C3", "PNT", "C", 6, { spec: true });
+  pushExact("7C1", "PNT", "C", 7, { spec: true });
+  pushExact("7C2", "PNT", "C", 7, { spec: true });
+  pushExact("7C3", "PNT", "C", 7, { spec: true });
+  pushExact("7C4", "PNT", "C", 7, { spec: true });
+  pushExact("8C1", "PNT", "C", 8, { spec: true });
+  pushExact("8C2", "PNT", "C", 8, { spec: true });
+  pushExact("8C4", "PNT", "C", 8, { spec: true });
+  pushExact("9C1", "PNT", "C", 9, { spec: true });
+  pushExact("9C2", "PNT", "C", 9, { spec: true });
+  pushExact("9C3", "PNT", "C", 9, { spec: true });
+  pushExact("9C4", "PNT", "C", 9, { spec: true });
+
+  // Toán Chuyên 3 chi nhánh (1_6..3_9 CHUYÊN)
+  for (const [prefix, cCode] of [["1", "XH"], ["2", "LDH"], ["3", "GV"]] as const) {
+    for (const g of [6, 7, 8, 9]) {
+      pushExact(`${prefix}_${g} CHUYÊN`, cCode, "CHUYEN", g, {
+        spec: true,
+        noTA: cCode === "GV" && g === 6, // Đ.Linh có lớp Chuyên GV không TG
+      });
+    }
   }
-  addClass("XH", "CHUYEN", 6, { spec: true });
-  addClass("XH", "KH", 6, { count: 2 });
-  addClass("XH", "KH", 7, { count: 2 });
-  addClass("XH", "KH", 8, { count: 2 });
-  addClass("XH", "KH", 9, { count: 2 });
-  addClass("XH", "L", 10, { count: 2 });
-  addClass("XH", "L", 11, { count: 2 });
-  addClass("XH", "L", 12, { count: 2 });
-  addClass("XH", "H", 10, { count: 2 });
-  addClass("XH", "H", 11, { count: 2 });
-  addClass("XH", "H", 12, { count: 2, noTA: true });
-  addClass("XH", "E", 7, { count: 2 });
-  addClass("XH", "E", 10, { count: 2 });
-  addClass("XH", "SH", 11, { count: 2 });
 
-  // --- Lê Đại Hành (LDH: Khối 1–12) ---
-  addClass("LDH", "IQ", 2, { count: 1 });
-  addClass("LDH", "IQ", 3, { count: 2 });
-  addClass("LDH", "IQ", 4, { count: 2 });
-  addClass("LDH", "IQ", 5, { count: 2, noTA: true }); // T.Dieu có lớp không TG
+  // Tiếng Anh Bảng 2
+  pushExact("E8A", "PNT", "E", 8, { shift: "A" });
+  pushExact("E8B", "PNT", "E", 8, { shift: "B" });
+  pushExact("E8F", "PNT", "E", 8, { shift: "F" });
+  pushExact("E9 CHUYÊN", "PNT", "E", 9, { spec: true });
+  pushExact("E9A", "PNT", "E", 9, { shift: "A" });
+  pushExact("E9B", "PNT", "E", 9, { shift: "B" });
+  pushExact("E9D1", "PNT", "E", 9, { shift: "D" });
+  pushExact("E9D2", "PNT", "E", 9, { shift: "D" });
+  pushExact("E9F", "PNT", "E", 9, { shift: "F" });
+  pushExact("E12A", "DBP", "E", 12, { shift: "A" });
+  pushExact("E12B", "DBP", "E", 12, { shift: "B" });
+  pushExact("1E8A", "XH", "E", 8, { shift: "A" });
+  pushExact("1E8B", "XH", "E", 8, { shift: "B" });
+  pushExact("1E9D", "XH", "E", 9, { shift: "D" });
+  pushExact("1E9F", "XH", "E", 9, { shift: "F" });
+  pushExact("2E9D", "LDH", "E", 9, { shift: "D" });
+  pushExact("2E9F", "LDH", "E", 9, { shift: "F" });
+  pushExact("3E9A", "GV", "E", 9, { shift: "A" });
+  pushExact("3E9B", "GV", "E", 9, { shift: "B" });
+
+  // --- Các lớp thường theo Bảng 1 ---
+  // PNT (Khối 2–9)
+  pushRegular("PNT", "IQ", 2, ["A2", "D3", "P", "CN_S1"]);
+  pushRegular("PNT", "IQ", 3, ["A4", "A6", "Q", "CN_S2"]);
+  pushRegular("PNT", "IQ", 4, ["A2", "D5", "T", "U"], { noTALast: true }); // A.Tuan có lớp không TG
+  pushRegular("PNT", "IQ", 5, ["A4", "D3", "P", "CN_S1"]);
+  pushRegular("PNT", "T", 6, ["A", "D", "PCN"], { sectionsPerShift: 2, noTALast: true }); // P.Thao có lớp không TG
+  pushRegular("PNT", "T", 7, ["A", "B", "D", "QCN"], { sectionsPerShift: 2 });
+  pushRegular("PNT", "T", 8, ["A", "D", "F", "U7"], { sectionsPerShift: 2, noTALast: true }); // T.Dieu có lớp không TG
+  pushRegular("PNT", "T", 9, ["A", "B", "D", "CN"], { sectionsPerShift: 2, noTALast: true }); // N.Sang có lớp không TG
+  pushRegular("PNT", "KH", 6, ["A", "D", "PCN"], { noTALast: true }); // M.Nhân có lớp không TG
+  pushRegular("PNT", "KH", 7, ["A", "D", "QCN"], { noTALast: true }); // P.Thuy có lớp không TG
+  pushRegular("PNT", "KH", 8, ["B", "F", "PCN"]);
+  pushRegular("PNT", "KH", 9, ["A", "D", "QCN"]);
+  pushRegular("PNT", "V", 8, ["A", "D", "CN_S1"]);
+  pushRegular("PNT", "V", 9, ["B", "F", "PCN"]);
+
+  // DBP (Khối 10–12)
+  pushRegular("DBP", "T", 10, ["A", "B", "D", "U7"], { sectionsPerShift: 2, noTALast: true }); // A.Tuan có lớp không TG
+  pushRegular("DBP", "T", 11, ["A", "B", "D", "F", "PCN"], { sectionsPerShift: 2 });
+  pushRegular("DBP", "T", 12, ["A", "B", "D", "F", "CN"], { sectionsPerShift: 2, noTALast: true }); // N.Sang có lớp không TG
+  pushRegular("DBP", "L", 10, ["A", "D", "U7"]);
+  pushRegular("DBP", "L", 11, ["A", "D", "CN"], { noTALast: true }); // M.Nhân có lớp không TG
+  pushRegular("DBP", "L", 12, ["A", "B", "CN"]); // Khối 12 tự lấy 12A (2-4-6), 12B (2-4-6), 12CN (07:30-11:30)!
+  pushRegular("DBP", "H", 10, ["A", "D", "U7"]);
+  pushRegular("DBP", "H", 11, ["B", "F", "CN"], { noTALast: true }); // P.Thuy có lớp không TG
+  pushRegular("DBP", "H", 12, ["A", "B", "CN"]);
+  pushRegular("DBP", "E", 10, ["PCN", "QCN", "U7"]);
+  pushRegular("DBP", "E", 11, ["PCN", "U7"]);
+  pushRegular("DBP", "E", 12, ["DF"]); // E12DF -> Thứ 7 17:45-21:00
+  pushRegular("DBP", "V", 12, ["DF", "U7"]); // V12DF -> Thứ 7 17:45-21:00
+
+  // XH (Khối 2–12)
+  pushRegular("XH", "IQ", 2, ["A2", "P"]);
+  pushRegular("XH", "IQ", 3, ["A4", "Q"]);
+  pushRegular("XH", "IQ", 4, ["D3", "T"]);
+  pushRegular("XH", "IQ", 5, ["D5", "CN_S1"]);
   for (const g of [6, 7, 8, 9, 10, 11, 12]) {
-    addClass("LDH", "T", g, { count: 2, noTA: g === 10 });
+    pushRegular("XH", "T", g, ["A", "D", "U7"], { noTALast: g === 8 }); // Đ.Linh có lớp XH không TG
   }
-  addClass("LDH", "CHUYEN", 6, { spec: true });
-  addClass("LDH", "KH", 6, { count: 2 });
-  addClass("LDH", "KH", 7, { count: 2 });
-  addClass("LDH", "KH", 8, { count: 2 });
-  addClass("LDH", "KH", 9, { count: 2 });
-  addClass("LDH", "L", 10, { count: 2 });
-  addClass("LDH", "L", 11, { count: 2 });
-  addClass("LDH", "L", 12, { count: 2 });
-  addClass("LDH", "H", 10, { count: 2 });
-  addClass("LDH", "H", 11, { count: 2 });
-  addClass("LDH", "H", 12, { count: 2 });
-  addClass("LDH", "E", 9, { count: 2 });
-  addClass("LDH", "E", 11, { count: 2 });
-  addClass("LDH", "SH", 10, { count: 1 });
+  pushRegular("XH", "KH", 6, ["A", "D"]);
+  pushRegular("XH", "KH", 7, ["B", "F"]);
+  pushRegular("XH", "KH", 8, ["A", "PCN"]);
+  pushRegular("XH", "KH", 9, ["D", "QCN"]);
+  pushRegular("XH", "L", 10, ["A", "U7"]);
+  pushRegular("XH", "L", 11, ["D", "CN"]);
+  pushRegular("XH", "L", 12, ["A", "CN"]);
+  pushRegular("XH", "H", 10, ["B", "U7"]);
+  pushRegular("XH", "H", 11, ["F", "CN"]);
+  pushRegular("XH", "H", 12, ["B", "CN"], { noTALast: true });
+  pushRegular("XH", "E", 10, ["PCN", "U7"]);
+  pushRegular("XH", "V", 9, ["A", "CN_S2"]);
 
-  // --- Gò Vấp (GV: Khối 1–12) ---
-  addClass("GV", "IQ", 2, { count: 1 });
-  addClass("GV", "IQ", 3, { count: 2 });
-  addClass("GV", "IQ", 4, { count: 2 });
-  addClass("GV", "IQ", 5, { count: 2, noTA: true }); // K.Oanh / H.Anh có lớp không TG
+  // LDH (Khối 2–12)
+  pushRegular("LDH", "IQ", 2, ["A6", "P"]);
+  pushRegular("LDH", "IQ", 3, ["D3", "Q"]);
+  pushRegular("LDH", "IQ", 4, ["A2", "T"]);
+  pushRegular("LDH", "IQ", 5, ["D5", "U"], { noTALast: true }); // T.Dieu có lớp không TG
   for (const g of [6, 7, 8, 9, 10, 11, 12]) {
-    addClass("GV", "T", g, { count: 2 });
+    pushRegular("LDH", "T", g, ["A", "D", "PCN"], { noTALast: g === 10 });
   }
-  addClass("GV", "CHUYEN", 6, { spec: true, noTA: true }); // Đ.Linh có lớp Chuyên GV không TG
-  addClass("GV", "CHUYEN", 9, { spec: true });
-  addClass("GV", "CHUYEN", 10, { spec: true });
-  addClass("GV", "KH", 6, { count: 2 });
-  addClass("GV", "KH", 7, { count: 2 });
-  addClass("GV", "KH", 8, { count: 2 });
-  addClass("GV", "KH", 9, { count: 2, noTA: true });
-  addClass("GV", "L", 10, { count: 2 });
-  addClass("GV", "L", 11, { count: 2 });
-  addClass("GV", "L", 12, { count: 2 });
-  addClass("GV", "H", 10, { count: 2 });
-  addClass("GV", "H", 11, { count: 2 });
-  addClass("GV", "H", 12, { count: 2 });
-  addClass("GV", "E", 9, { count: 2 });
-  addClass("GV", "E", 12, { count: 2 });
-  addClass("GV", "SH", 11, { count: 2 });
+  pushRegular("LDH", "KH", 6, ["A", "PCN"]);
+  pushRegular("LDH", "KH", 7, ["D", "QCN"]);
+  pushRegular("LDH", "KH", 8, ["B", "F"]);
+  pushRegular("LDH", "KH", 9, ["A", "D"]);
+  pushRegular("LDH", "L", 10, ["A", "D"]);
+  pushRegular("LDH", "L", 11, ["U7", "CN"]);
+  pushRegular("LDH", "L", 12, ["A", "B"]);
+  pushRegular("LDH", "H", 10, ["B", "U7"]);
+  pushRegular("LDH", "H", 11, ["D", "CN"]);
+  pushRegular("LDH", "H", 12, ["A", "CN"]);
+  pushRegular("LDH", "E", 11, ["QCN", "U7"]);
 
+  // GV (Khối 2–12)
+  pushRegular("GV", "IQ", 2, ["A2", "CN_S1"]);
+  pushRegular("GV", "IQ", 3, ["D3", "CN_S2"]);
+  pushRegular("GV", "IQ", 4, ["A4", "P"]);
+  pushRegular("GV", "IQ", 5, ["D5", "Q"], { noTALast: true }); // K.Oanh / H.Anh có lớp không TG
+  for (const g of [6, 7, 8, 9, 10, 11, 12]) {
+    pushRegular("GV", "T", g, ["A", "D", "U7"]);
+  }
+  pushRegular("GV", "KH", 6, ["A", "D"]);
+  pushRegular("GV", "KH", 7, ["B", "F"]);
+  pushRegular("GV", "KH", 8, ["A", "PCN"]);
+  pushRegular("GV", "KH", 9, ["D", "QCN"], { noTALast: true });
+  pushRegular("GV", "L", 10, ["A", "U7"]);
+  pushRegular("GV", "L", 11, ["D", "CN"]);
+  pushRegular("GV", "L", 12, ["A", "CN"]);
+  pushRegular("GV", "H", 10, ["B", "U7"]);
+  pushRegular("GV", "H", 11, ["F", "CN"]);
+  pushRegular("GV", "H", 12, ["B", "CN"]);
+  pushRegular("GV", "E", 12, ["PCN", "DF"]);
+
+  // Tạo lớp + gán GV + gán 150 TG (CHỐNG TRÙNG LỊCH 100%)
+  const taBooked = new Map<string, Array<{ days: number[]; start: number; end: number }>>();
   const createdClasses: Array<{
     id: string;
     classCode: string;
@@ -492,89 +560,98 @@ async function main() {
     taId: string | null;
   }> = [];
 
-  const usedCodes = new Set<string>();
+  const classTeacherBatch: Array<{ classId: string; teacherId: string; dayLabel: string }> = [];
+  const classTABatch: Array<{ classId: string; taId: string; isPrimary: boolean }> = [];
   let taCursor = 0;
 
-  for (let i = 0; i < specs.length; i++) {
-    const sp = specs[i];
-    const campus = campusList.find((c) => c.code === sp.campusCode)!;
-    const sched = SCHEDULES[i % SCHEDULES.length];
+  for (let i = 0; i < blueprints.length; i++) {
+    const bp = blueprints[i];
+    const campus = campusList.find((c) => c.code === bp.campusCode)!;
 
-    // Sinh mã lớp chuẩn TITAN
-    let code = "";
-    if (sp.subjectCode === "C") {
-      code = `${sp.grade}C${sp.section}`;
-    } else if (sp.subjectCode === "CHUYEN") {
-      code = campus.classPrefix
-        ? `${campus.classPrefix}_${sp.grade} CHUYÊN${sp.section > 1 ? ` ${sp.section}` : ""}`
-        : `${sp.grade} CHUYÊN${sp.section > 1 ? ` ${sp.section}` : ""}`;
-    } else if (sp.isSpecialized) {
-      code = `${campus.classPrefix}${sp.subjectCode}${sp.grade} CHUYÊN`;
-    } else {
-      // Nếu mã ca kết thúc bằng chữ số (như U7) thì số thứ tự dùng dấu chấm: U7.1, U7.2
-      const sep = /\d$/.test(sched.shift) ? "." : "";
-      code = `${campus.classPrefix}${sp.subjectCode}${sp.grade}${sched.shift}${sep}${sp.section}`;
-    }
-    while (usedCodes.has(code)) {
-      code = `${code}.${Math.floor(rand() * 9) + 1}`;
-    }
-    usedCodes.add(code);
+    // Tra cứu lịch chuẩn từ bảng quy tắc chính thức
+    const official = resolveOfficialSchedule(bp.code, bp.subjectCode, bp.grade, bp.shiftCode) ||
+      SUBJECT_SHIFT_RULES[bp.subjectCode]?.A || {
+        daysOfWeek: "3 - 5",
+        timeRange: "17:45 - 19:15",
+      };
+
+    const scheduleDays = parseDaysOfWeek(official.daysOfWeek);
+    const { startTime, endTime } = parseTimeRange(official.timeRange);
+    const startMin = toMinutes(startTime);
+    const endMin = toMinutes(endTime);
 
     const t1 = teachers[i % teachers.length];
-    const t2 = i % 5 === 0 ? teachers[(i + 7) % teachers.length] : null;
-    const rawTeachers = t2 ? `${t1.fullName} (3) - ${t2.fullName} (5)` : t1.fullName;
-
-    const scheduleDays = parseDaysOfWeek(sched.days);
-    const { startTime, endTime } = parseTimeRange(sched.time);
+    const t2 = i % 6 === 0 && scheduleDays.length >= 2 ? teachers[(i + 11) % teachers.length] : null;
+    const rawTeachers = t2
+      ? `${t1.fullName} (${scheduleDays[0]}) - ${t2.fullName} (${scheduleDays[1]})`
+      : t1.fullName;
 
     const cls = await prisma.class.create({
       data: {
-        classCode: code,
+        classCode: bp.code,
         campusId: campus.id,
-        subjectId: S(sp.subjectCode),
-        grade: sp.grade,
-        shiftCode: sp.isSpecialized ? null : sched.shift,
-        sectionNo: String(sp.section),
-        isSpecialized: sp.isSpecialized,
-        daysOfWeek: sched.days,
+        subjectId: S(bp.subjectCode),
+        grade: bp.grade,
+        shiftCode: bp.shiftCode,
+        sectionNo: bp.sectionNo,
+        isSpecialized: bp.isSpecialized,
+        daysOfWeek: official.daysOfWeek,
         scheduleDays,
         startTime,
         endTime,
-        timeRange: sched.time,
+        timeRange: official.timeRange,
         rawTeachers,
       },
     });
 
-    await prisma.classTeacher.create({
-      data: { classId: cls.id, teacherId: t1.id, dayLabel: t2 ? "3" : "" },
+    classTeacherBatch.push({
+      classId: cls.id,
+      teacherId: t1.id,
+      dayLabel: t2 ? String(scheduleDays[0]) : "",
     });
     if (t2) {
-      await prisma.classTeacher.create({
-        data: { classId: cls.id, teacherId: t2.id, dayLabel: "5" },
+      classTeacherBatch.push({
+        classId: cls.id,
+        teacherId: t2.id,
+        dayLabel: String(scheduleDays[1]),
       });
     }
 
-    let taId: string | null = null;
-    if (!sp.noTA) {
-      taId = tas[taCursor % tas.length].id;
-      taCursor++;
-      await prisma.classTA.create({
-        data: { classId: cls.id, taId, isPrimary: true },
-      });
+    let assignedTaId: string | null = null;
+    if (!bp.noTA) {
+      for (let tries = 0; tries < tas.length; tries++) {
+        const candidate = tas[(taCursor + tries) % tas.length];
+        const booked = taBooked.get(candidate.id) || [];
+        if (!hasScheduleConflict(booked, scheduleDays, startMin, endMin)) {
+          assignedTaId = candidate.id;
+          booked.push({ days: scheduleDays, start: startMin, end: endMin });
+          taBooked.set(candidate.id, booked);
+          taCursor = (taCursor + tries + 1) % tas.length;
+          break;
+        }
+      }
+      if (assignedTaId) {
+        classTABatch.push({ classId: cls.id, taId: assignedTaId, isPrimary: true });
+      }
     }
 
     createdClasses.push({
       id: cls.id,
       classCode: cls.classCode,
-      campusCode: sp.campusCode,
-      grade: sp.grade,
-      taId,
+      campusCode: bp.campusCode,
+      grade: bp.grade,
+      taId: assignedTaId,
     });
   }
 
-  console.log(`Đã tạo ${createdClasses.length} lớp học (trong đó ${createdClasses.filter((c) => !c.taId).length} lớp chưa có Trợ giảng).`);
+  await prisma.classTeacher.createMany({ data: classTeacherBatch, skipDuplicates: true });
+  await prisma.classTA.createMany({ data: classTABatch, skipDuplicates: true });
 
-  // Nhóm lớp theo (campusCode, grade) để ghép 4.000 HS học 1–3 môn cùng cấp lớp
+  console.log(
+    `Đã tạo ${createdClasses.length} lớp học chuẩn TKB (trong đó ${createdClasses.filter((c) => !c.taId).length} lớp chưa có TG), phân bổ cho ${tas.length} Trợ giảng không trùng lịch.`
+  );
+
+  // 8. 4.000 Học sinh ảo (800 HS / chi nhánh, học 1–3 môn cùng cấp lớp)
   const classesByCampusGrade = new Map<string, typeof createdClasses>();
   const gradesByCampus = new Map<string, number[]>();
 
@@ -591,21 +668,8 @@ async function main() {
     }
   }
 
-  // 8. Tạo 4.000 Học sinh ảo (800 HS / cơ sở) bằng batch createMany cho tốc độ cực nhanh
   const TOTAL_STUDENTS = 4000;
-  const studentRows: Array<{
-    studentCode: string;
-    fullName: string;
-    gender: string;
-    dateOfBirth: string;
-    schoolName: string;
-    contactName: string;
-    contactPhone: string;
-    secondaryPhone: string | null;
-    email: string;
-    currentGrade: number;
-    status: EnrollmentStatus;
-  }> = [];
+  const studentRows = [];
   const studentMeta: Array<{ campusCode: string; grade: number }> = [];
 
   for (let i = 1; i <= TOTAL_STUDENTS; i++) {
@@ -625,7 +689,7 @@ async function main() {
       schoolName: school,
       contactName: genName(!isMale),
       contactPhone: `0988${String(100000 + i).slice(-6)}`,
-      secondaryPhone: rand() > 0.65 ? `0977${String(200000 + i).slice(-6)} (${isMale ? "ba" : "mẹ"})` : null,
+      secondaryPhone: rand() > 0.6 ? `0977${String(200000 + i).slice(-6)} (${isMale ? "ba" : "mẹ"})` : null,
       email: `ph${String(i).padStart(5, "0")}@demo.titan.local`,
       currentGrade: grade,
       status: EnrollmentStatus.ACTIVE,
@@ -642,7 +706,6 @@ async function main() {
     orderBy: { studentCode: "asc" },
   });
 
-  // Ghi danh 4.000 HS vào 1–3 môn cùng cấp lớp tại cơ sở tương ứng
   const enrollmentRows: Array<{
     classId: string;
     studentId: string;
@@ -657,13 +720,12 @@ async function main() {
     const pool = classesByCampusGrade.get(`${meta.campusCode}_${meta.grade}`) || [];
     if (pool.length === 0) continue;
 
-    // 45% học 1 môn, 35% học 2 môn, 20% học 3 môn cùng cấp lớp
     const r = rand();
     const desired = r < 0.45 ? 1 : r < 0.8 ? 2 : 3;
     const count = Math.min(pool.length, desired);
-
     const startOffset = Math.floor(rand() * pool.length);
     const chosenIds = new Set<string>();
+
     for (let k = 0; k < count; k++) {
       const cls = pool[(startOffset + k) % pool.length];
       if (chosenIds.has(cls.id)) continue;
@@ -702,35 +764,40 @@ async function main() {
 
   console.log(`Đã tạo 4.000 học sinh ảo với ${enrollmentRows.length} lượt ghi danh nhiều môn.`);
 
-  // 9. Tạo Điểm danh, BTVN & Điểm thi (Xếp hạng lớp) cho 20 lớp tiêu biểu (nhanh + nhẹ cho Neon)
-  const sampleClassesForActivity = createdClasses.slice(0, 20);
-  const attBatch: Array<{
-    sessionId: string;
-    studentId: string;
-    status: AttendanceStatus;
-    lateMinutes: number | null;
-    note: string | null;
-    recordedById: string | null;
-  }> = [];
-  const hwBatch: Array<{
-    sessionId: string;
-    studentId: string;
-    status: HomeworkStatus;
-    recordedById: string | null;
-  }> = [];
-  const scoreBatch: Array<{
-    examId: string;
-    studentId: string;
-    score: number | null;
-    isAbsent: boolean;
-    recordedById: string | null;
-  }> = [];
+  // 9. Kho 4 Biểu mẫu điểm thi chuẩn + Đợt Gọi PH hàng tháng
+  for (const t of DEFAULT_EXAM_TEMPLATES) {
+    await prisma.examTemplate.create({
+      data: {
+        code: t.code,
+        name: t.name,
+        description: t.description,
+        structureJson: JSON.stringify(t.structure),
+      },
+    });
+  }
+  const mau4 = await prisma.examTemplate.findUnique({ where: { code: "MAU_4_PHAN" } });
 
-  for (const cls of sampleClassesForActivity) {
+  const dueCall = new Date();
+  dueCall.setDate(dueCall.getDate() + 7);
+  await prisma.parentCallCampaign.create({
+    data: {
+      title: `Gọi Phụ huynh báo cáo học tập Tháng ${dueCall.getMonth() + 1}/${dueCall.getFullYear()}`,
+      monthKey: dueCall.toISOString().slice(0, 7),
+      dueAt: dueCall,
+      note: "Báo cáo chuyên cần, tình hình BTVN và điểm kiểm tra tháng vừa qua với Ba/Mẹ học sinh.",
+      createdById: vGiau.id,
+    },
+  });
+
+  // 10. Dữ liệu Điểm danh + BTVN đếm số bài + Điểm thi cho 15 lớp đầu (gồm cả lớp của ta01)
+  const attBatch = [];
+  const hwBatch = [];
+  const scoreBatch = [];
+
+  for (const cls of createdClasses.slice(0, 15)) {
     const sIds = activeStudentsByClass.get(cls.id) || [];
     if (sIds.length === 0) continue;
 
-    // 2 buổi điểm danh gần đây
     for (let b = 1; b <= 2; b++) {
       const dt = new Date(today.getTime() - b * 3 * 24 * 3600 * 1000);
       dt.setHours(17, 45, 0, 0);
@@ -740,50 +807,69 @@ async function main() {
           sessionDate: dt,
           taId: cls.taId,
           status: SessionStatus.COMPLETED,
-          topic: `Bài học chuyên đề tuần ${3 - b}`,
+          topic: `Chuyên đề tuần ${3 - b}`,
+          homeworkTotal: 10,
         },
       });
       for (const sid of sIds) {
         const r = rand();
         const attSt: AttendanceStatus =
           r < 0.8 ? "PRESENT" : r < 0.9 ? "LATE" : r < 0.96 ? "ABSENT_EXCUSED" : "ABSENT_UNEXCUSED";
+        const isAbs = attSt === "ABSENT_EXCUSED" || attSt === "ABSENT_UNEXCUSED";
         attBatch.push({
           sessionId: sess.id,
           studentId: sid,
           status: attSt,
-          lateMinutes: attSt === "LATE" ? pick([5, 10, 15, 20]) : null,
+          lateMinutes: attSt === "LATE" ? pick([5, 10, 15]) : null,
           note: attSt === "ABSENT_EXCUSED" ? "Phụ huynh xin phép" : null,
           recordedById: cls.taId || kOanh.id,
         });
+        const comp = isAbs ? null : Math.floor(6 + rand() * 5);
         hwBatch.push({
           sessionId: sess.id,
           studentId: sid,
-          status: r < 0.78 ? "COMPLETED" : r < 0.93 ? "INCOMPLETE" : "NOT_DONE",
+          status: isAbs
+            ? HomeworkStatus.COMPLETED
+            : comp! >= 10
+            ? HomeworkStatus.COMPLETED
+            : HomeworkStatus.INCOMPLETE,
+          completedCount: comp,
           recordedById: cls.taId || kOanh.id,
         });
       }
     }
 
-    // 2 Bài kiểm tra có điểm để xem ĐTB & Xếp hạng lớp
-    for (const [eIdx, title] of ["Kiểm tra định kỳ 1", "Kiểm tra giữa học kỳ"].entries()) {
-      const ex = await prisma.exam.create({
+    const ex = await prisma.exam.create({
+      data: {
+        classId: cls.id,
+        title: "Kiểm tra thường xuyên số 1",
+        examType: "REGULAR",
+        examDate: new Date(today.getTime() - 7 * 24 * 3600 * 1000),
+        maxScore: 10,
+      },
+    });
+    for (const sid of sIds) {
+      const isAbsent = rand() < 0.05;
+      scoreBatch.push({
+        examId: ex.id,
+        studentId: sid,
+        score: isAbsent ? null : Math.round((5 + rand() * 5) * 4) / 4,
+        isAbsent,
+        recordedById: cls.taId || kOanh.id,
+      });
+    }
+
+    if (mau4) {
+      await prisma.exam.create({
         data: {
           classId: cls.id,
-          title,
-          examDate: new Date(today.getTime() - (2 - eIdx) * 10 * 24 * 3600 * 1000),
+          title: "Thi Cuối khóa Học kỳ I (Mẫu 4 phần)",
+          examType: "FINAL",
+          templateId: mau4.id,
+          examDate: today,
           maxScore: 10,
         },
       });
-      for (const sid of sIds) {
-        const isAbsent = rand() < 0.05;
-        scoreBatch.push({
-          examId: ex.id,
-          studentId: sid,
-          score: isAbsent ? null : Math.round((5 + rand() * 5) * 4) / 4,
-          isAbsent,
-          recordedById: cls.taId || kOanh.id,
-        });
-      }
     }
   }
 
@@ -797,18 +883,10 @@ async function main() {
     await prisma.examScore.createMany({ data: scoreBatch.slice(i, i + 1000), skipDuplicates: true });
   }
 
-  // 10. Lịch họp định kỳ 2 tuần/lần + Báo cáo họp 40 TG
+  // 11. Lịch họp 2 tuần/lần + Báo cáo họp cho 150 TG + Ngưỡng % vắng + Chấm công tháng
   const campusIds = campusList.map((c) => c.id);
   const meetingOffsets = [-28, -14, 0, 14];
-  const meetAttBatch: Array<{
-    meetingId: string;
-    userId: string;
-    campusId: string;
-    status: AttendanceStatus;
-    lateMinutes: number | null;
-    checkedInAt: Date | null;
-    recordedById: string;
-  }> = [];
+  const meetAttBatch = [];
 
   for (let i = 0; i < meetingOffsets.length; i++) {
     const dt = new Date(today.getTime() + meetingOffsets[i] * 24 * 3600 * 1000);
@@ -830,7 +908,7 @@ async function main() {
       for (const ta of tas) {
         const r = rand();
         const st: AttendanceStatus =
-          r < 0.76 ? "PRESENT" : r < 0.88 ? "LATE" : r < 0.95 ? "ABSENT_EXCUSED" : "ABSENT_UNEXCUSED";
+          r < 0.78 ? "PRESENT" : r < 0.89 ? "LATE" : r < 0.96 ? "ABSENT_EXCUSED" : "ABSENT_UNEXCUSED";
         meetAttBatch.push({
           meetingId: m.id,
           userId: ta.id,
@@ -845,12 +923,75 @@ async function main() {
   }
   await prisma.meetingAttendance.createMany({ data: meetAttBatch });
 
-  // 11. Thông báo chung + Nhiệm vụ + Cảnh báo + Lịch nghỉ lễ
+  await prisma.systemSetting.createMany({
+    data: [
+      { key: "TA_MAX_OVERALL_ABSENCE_PCT", value: "10" },
+      { key: "TA_MAX_CLASS_ABSENCE_PCT", value: "15" },
+    ],
+  });
+
+  const curMonthKey = today.toISOString().slice(0, 7);
+  const tsBatch = [];
+  for (let idx = 0; idx < 35; idx++) {
+    const cls = createdClasses[idx];
+    if (!cls) continue;
+    const tId = teachers[idx % teachers.length].id;
+    for (let d = 1; d <= 4; d++) {
+      const wd = new Date(today.getFullYear(), today.getMonth(), Math.max(1, today.getDate() - d * 2), 12, 0, 0, 0);
+      if (wd.toISOString().slice(0, 7) !== curMonthKey) continue;
+      const gvAbsent = idx % 8 === 0 && d === 1;
+      tsBatch.push({
+        monthKey: curMonthKey,
+        workDate: wd,
+        classId: cls.id,
+        personType: "TEACHER",
+        targetKey: `TEACHER_${tId}`,
+        userId: null,
+        teacherId: tId,
+        status: gvAbsent ? AttendanceStatus.ABSENT_EXCUSED : AttendanceStatus.PRESENT,
+        isSubstitute: gvAbsent,
+        substituteName: gvAbsent ? teachers[(idx + 5) % teachers.length].fullName : null,
+        note: gvAbsent ? "Có GV dạy thay" : null,
+        recordedById: kOanh.id,
+      });
+
+      if (cls.taId) {
+        const isTa01 = cls.taId === tas[0].id;
+        const r = rand();
+        const taSt: AttendanceStatus = isTa01
+          ? d <= 2
+            ? AttendanceStatus.ABSENT_UNEXCUSED
+            : AttendanceStatus.PRESENT
+          : r < 0.86
+          ? AttendanceStatus.PRESENT
+          : r < 0.93
+          ? AttendanceStatus.LATE
+          : AttendanceStatus.ABSENT_EXCUSED;
+        tsBatch.push({
+          monthKey: curMonthKey,
+          workDate: wd,
+          classId: cls.id,
+          personType: "TA",
+          targetKey: `TA_${cls.taId}`,
+          userId: cls.taId,
+          teacherId: null,
+          status: taSt,
+          isSubstitute: false,
+          substituteName: null,
+          note: null,
+          recordedById: cls.taId,
+        });
+      }
+    }
+  }
+  await prisma.workTimesheet.createMany({ data: tsBatch, skipDuplicates: true });
+
+  // 12. Thông báo chung + Nhiệm vụ + Cảnh báo + Lịch nghỉ lễ
   await prisma.announcement.create({
     data: {
-      title: "Thông báo vận hành hệ thống TITAN EDUCATION (Bản thử nghiệm 4.000 HS ảo)",
+      title: "Thông báo cập nhật TKB chuẩn & quy trình điểm danh TITAN EDUCATION",
       content:
-        "Chào toàn thể nhân sự & Trợ giảng,\n\n1. Điểm danh học sinh được chọn theo Tuần học và có thể chỉnh sửa lại nếu học sinh đi trễ.\n2. Lịch họp định kỳ diễn ra 2 tuần/lần (mã PIN kỳ hôm nay: 2468).\n3. Các lớp chưa có Trợ giảng được tổng hợp tự động để Phòng Giáo vụ & Tổ Quản lý theo dõi.\n\nTrân trọng,\nPhòng Giáo vụ TITAN EDUCATION.",
+        "Chào toàn thể 150 Trợ giảng TITAN EDUCATION,\n\n1. Lịch học toàn hệ thống đã được chuẩn hóa theo bảng ca chính thức (IQ 1 buổi/tuần, Lý/Hóa 12 3 buổi/tuần, U7 chiều Thứ 7...).\n2. Vui lòng chấm BTVN theo số lượng bài và cập nhật thẻ Gọi Phụ huynh hàng tháng đúng hạn.\n3. Mã PIN điểm danh họp định kỳ hôm nay là 2468.\n\nTrân trọng,\nPhòng Giáo vụ.",
       priority: "IMPORTANT",
       createdById: vGiau.id,
     },
@@ -859,8 +1000,8 @@ async function main() {
   const firstClass = createdClasses[0];
   const overdueTask = await prisma.task.create({
     data: {
-      title: `Hoàn tất nhập điểm kiểm tra giữa kỳ lớp ${firstClass.classCode}`,
-      description: "Kiểm tra lại danh sách vắng thi và cập nhật nhận xét.",
+      title: `Hoàn tất nhập điểm kiểm tra cuối khóa lớp ${firstClass.classCode}`,
+      description: "Nhập điểm theo Mẫu 4 phần và kiểm tra lại HS vắng thi.",
       classId: firstClass.id,
       assigneeId: tas[0].id,
       creatorId: mgMap.get("dLinh")!,
@@ -872,18 +1013,6 @@ async function main() {
     },
   });
 
-  await prisma.task.create({
-    data: {
-      title: `Tổng hợp học sinh thiếu BTVN tuần này lớp ${createdClasses[1].classCode}`,
-      classId: createdClasses[1].id,
-      assigneeId: tas[0].id,
-      creatorId: kOanh.id,
-      dueAt: new Date(today.getTime() + 48 * 3600 * 1000),
-      priority: TaskPriority.MEDIUM,
-      status: TaskStatus.PENDING,
-    },
-  });
-
   await prisma.warning.create({
     data: {
       targetUserId: tas[0].id,
@@ -891,7 +1020,7 @@ async function main() {
       taskId: overdueTask.id,
       classId: firstClass.id,
       level: WarningLevel.WARNING,
-      title: `Cảnh báo trễ hạn: Nhập điểm giữa kỳ lớp ${firstClass.classCode}`,
+      title: `Cảnh báo trễ hạn: Nhập điểm lớp ${firstClass.classCode}`,
       message: "Nhiệm vụ đã quá hạn. Vui lòng hoàn tất trong ngày hôm nay.",
       emailSent: true,
     },
@@ -906,93 +1035,8 @@ async function main() {
     },
   });
 
-  // 12. Cài đặt ngưỡng % cảnh báo vắng TG + Dữ liệu chấm công mẫu tháng hiện tại (GV & TG)
-  await prisma.systemSetting.createMany({
-    data: [
-      { key: "TA_MAX_OVERALL_ABSENCE_PCT", value: "10" },
-      { key: "TA_MAX_CLASS_ABSENCE_PCT", value: "15" },
-    ],
-  });
-
-  const curMonthKey = today.toISOString().slice(0, 7);
-  const tsBatch: Array<{
-    monthKey: string;
-    workDate: Date;
-    classId: string;
-    personType: string;
-    targetKey: string;
-    userId: string | null;
-    teacherId: string | null;
-    status: AttendanceStatus;
-    isSubstitute: boolean;
-    substituteName: string | null;
-    note: string | null;
-    recordedById: string;
-  }> = [];
-
-  for (let idx = 0; idx < 30; idx++) {
-    const cls = createdClasses[idx];
-    if (!cls) continue;
-    const tId = teachers[idx % teachers.length].id;
-    for (let d = 1; d <= 5; d++) {
-      const wd = new Date(today.getFullYear(), today.getMonth(), Math.max(1, today.getDate() - d * 2), 12, 0, 0, 0);
-      if (wd.toISOString().slice(0, 7) !== curMonthKey) continue;
-
-      // Chấm công Giáo viên (có vài ca dạy thay)
-      const gvAbsent = idx % 7 === 0 && d === 1;
-      tsBatch.push({
-        monthKey: curMonthKey,
-        workDate: wd,
-        classId: cls.id,
-        personType: "TEACHER",
-        targetKey: `TEACHER_${tId}`,
-        userId: null,
-        teacherId: tId,
-        status: gvAbsent ? "ABSENT_EXCUSED" : "PRESENT",
-        isSubstitute: gvAbsent,
-        substituteName: gvAbsent ? teachers[(idx + 3) % teachers.length].fullName : null,
-        note: gvAbsent ? "GV bận đột xuất, có GV dạy thay" : null,
-        recordedById: kOanh.id,
-      });
-
-      // Chấm công Trợ giảng (riêng ta01 cho vắng 2/5 ca để hiện cảnh báo vượt % vắng khi đăng nhập!)
-      if (cls.taId) {
-        const isTa01 = cls.taId === tas[0].id;
-        const r = rand();
-        const taStatus: AttendanceStatus = isTa01
-          ? d <= 2
-            ? "ABSENT_UNEXCUSED"
-            : "PRESENT"
-          : r < 0.85
-          ? "PRESENT"
-          : r < 0.92
-          ? "LATE"
-          : "ABSENT_EXCUSED";
-        tsBatch.push({
-          monthKey: curMonthKey,
-          workDate: wd,
-          classId: cls.id,
-          personType: "TA",
-          targetKey: `TA_${cls.taId}`,
-          userId: cls.taId,
-          teacherId: null,
-          status: taStatus,
-          isSubstitute: false,
-          substituteName: null,
-          note: taStatus === "ABSENT_EXCUSED" ? "Xin nghỉ có phép" : null,
-          recordedById: cls.taId,
-        });
-      }
-    }
-  }
-  await prisma.workTimesheet.createMany({ data: tsBatch, skipDuplicates: true });
-
-  console.log("=== HOÀN TẤT KHỞI TẠO DỮ LIỆU GIẢ ĐỊNH 4.000 HỌC SINH (100% ẢO) ===");
+  console.log("=== HOÀN TẤT: 4.000 HS, 150 TG, TKB CHUẨN (ĐÃ BỎ MÔN SINH) ===");
   console.log(`Admin: ${admin.email} / Admin@123`);
-  console.log(`Phòng Giáo vụ: v.giau@titan.edu.vn, k.oanh@titan.edu.vn, h.anh@titan.edu.vn / Giaovu@123`);
-  console.log(`Tổ Quản lý: d.linh, m.nhan, p.thao, p.thuy, n.sang, t.dieu, a.tuan (@titan.edu.vn) / Quanly@123`);
-  console.log(`Tư vấn: tuvan.pnt, tuvan.dbp, tuvan.xh, tuvan.ldh, tuvan.gv (@titan.edu.vn) / Tuvan@123`);
-  console.log(`Trợ giảng ảo: ta01..ta40@demo.titan.local / Trogiang@123`);
 }
 
 main()

@@ -3,6 +3,7 @@ import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { buildClassAccessWhere } from "@/lib/scope";
 import { parseClassCode, parseTeachersField, parseDaysOfWeek, parseTimeRange } from "@/lib/class-parser";
+import { resolveOfficialSchedule } from "@/lib/schedule-rules";
 
 export async function GET(req: Request) {
   const auth = await requireRole();
@@ -109,8 +110,19 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: `Không tìm thấy môn học cho mã lớp ${classCode}` }, { status: 400 });
     }
 
-    const daysOfWeekStr = body.daysOfWeek ? String(body.daysOfWeek).trim() : null;
-    const timeRangeStr = body.timeRange ? String(body.timeRange).trim() : null;
+    const resolvedGrade = body.grade ? Number(body.grade) : parsed.grade;
+    const official = resolveOfficialSchedule(
+      parsed.rawCode,
+      parsed.subjectCode,
+      resolvedGrade,
+      body.shiftCode ?? parsed.shiftCode
+    );
+    const daysOfWeekStr = body.daysOfWeek
+      ? String(body.daysOfWeek).trim()
+      : official?.daysOfWeek || null;
+    const timeRangeStr = body.timeRange
+      ? String(body.timeRange).trim()
+      : official?.timeRange || null;
     const scheduleDays = parseDaysOfWeek(daysOfWeekStr);
     const { startTime, endTime } = parseTimeRange(timeRangeStr);
 
@@ -119,7 +131,7 @@ export async function POST(req: Request) {
         classCode: parsed.rawCode,
         campusId,
         subjectId,
-        grade: body.grade ? Number(body.grade) : parsed.grade,
+        grade: resolvedGrade,
         shiftCode: body.shiftCode ?? parsed.shiftCode,
         sectionNo: body.sectionNo ?? parsed.sectionNo,
         isSpecialized: body.isSpecialized ?? parsed.isSpecialized,
