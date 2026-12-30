@@ -114,5 +114,6 @@ export const ROLE_LABELS: Record<Role, string> = {
   ADMIN: "Quản trị viên (Admin)",
   ACADEMIC_AFFAIRS: "Phòng Giáo vụ",
   MANAGEMENT_TEAM: "Tổ Quản lý",
+  CONSULTANT: "Tư vấn cơ sở",
   TA: "Trợ giảng",
 };

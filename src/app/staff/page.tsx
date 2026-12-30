@@ -4,19 +4,32 @@ import { useEffect, useState, useCallback } from "react";
 import AppShell, { AuthUser } from "@/components/AppShell";
 import { Plus, KeyRound, Shield, CalendarOff, Trash2, FileSpreadsheet, Megaphone, CalendarRange, X } from "lucide-react";
 
+interface ScopeRule {
+  campusId: string;
+  subjectId: string;
+  minGrade: string;
+  maxGrade: string;
+  onlySpecialized: boolean;
+  onlyNoTA: boolean;
+}
+
 interface StaffUser {
   id: string;
   email: string;
   fullName: string;
   phone: string | null;
-  role: "ADMIN" | "ACADEMIC_AFFAIRS" | "MANAGEMENT_TEAM" | "TA";
+  role: "ADMIN" | "ACADEMIC_AFFAIRS" | "MANAGEMENT_TEAM" | "CONSULTANT" | "TA";
   isActive: boolean;
   university: string | null;
   major: string | null;
   classAssignments: Array<{ class: { id: string; classCode: string } }>;
   managerScopes: Array<{
     campus?: { id: string; name: string; code: string } | null;
-    grade: number | null;
+    subject?: { id: string; name: string; code: string } | null;
+    minGrade: number | null;
+    maxGrade: number | null;
+    onlySpecialized: boolean;
+    onlyNoTA: boolean;
     class?: { id: string; classCode: string } | null;
   }>;
   _count: { assignedTasks: number; receivedWarnings: number };
@@ -62,8 +75,25 @@ const ROLE_LABEL: Record<string, string> = {
   ADMIN: "Admin",
   ACADEMIC_AFFAIRS: "Phòng Giáo vụ",
   MANAGEMENT_TEAM: "Tổ Quản lý",
+  CONSULTANT: "Tư vấn cơ sở",
   TA: "Trợ giảng",
 };
+
+function formatScopeBadge(sc: StaffUser["managerScopes"][number]): string {
+  if (sc.onlyNoTA) {
+    return `Lớp không TG${sc.campus ? ` (${sc.campus.code})` : " (Tất cả CS)"}`;
+  }
+  const parts: string[] = [];
+  if (sc.subject) parts.push(sc.subject.code);
+  else parts.push("Tất cả môn");
+  if (sc.onlySpecialized) parts.push("Chuyên/NC");
+  if (sc.minGrade !== null || sc.maxGrade !== null) {
+    if (sc.minGrade === sc.maxGrade) parts.push(`K${sc.minGrade}`);
+    else parts.push(`K${sc.minGrade ?? 1}-${sc.maxGrade ?? 12}`);
+  }
+  parts.push(sc.campus ? sc.campus.code : "All CS");
+  return parts.join(" • ");
+}
 
 function StaffContent({ user }: { user: AuthUser }) {
   const isAdminOrAcademic = user.role === "ADMIN" || user.role === "ACADEMIC_AFFAIRS";
@@ -74,6 +104,7 @@ function StaffContent({ user }: { user: AuthUser }) {
   const [terms, setTerms] = useState<TermItem[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
   const [campuses, setCampuses] = useState<Array<{ id: string; name: string; code: string }>>([]);
+  const [subjects, setSubjects] = useState<Array<{ id: string; name: string; code: string }>>([]);
   const [toast, setToast] = useState("");
 
   const [termForm, setTermForm] = useState({
@@ -100,9 +131,9 @@ function StaffContent({ user }: { user: AuthUser }) {
     major: "",
   });
 
-  // Modal phân phạm vi Tổ quản lý
+  // Modal phân phạm vi quản lý (đa quy tắc: cơ sở, môn, khối, chuyên, không TG)
   const [scopeUser, setScopeUser] = useState<StaffUser | null>(null);
-  const [selectedCampusIds, setSelectedCampusIds] = useState<string[]>([]);
+  const [scopeRules, setScopeRules] = useState<ScopeRule[]>([]);
 
   // Form lịch nghỉ lễ
   const [holidayForm, setHolidayForm] = useState({
@@ -134,6 +165,7 @@ function StaffContent({ user }: { user: AuthUser }) {
     setUsers(uData.users || []);
     setTeachers(mData.teachers || []);
     setCampuses(mData.campuses || []);
+    setSubjects(mData.subjects || []);
     setHolidays(hData.holidays || []);
     setTerms(tData.terms || []);
     setAnnouncements(aData.announcements || []);
@@ -176,7 +208,14 @@ function StaffContent({ user }: { user: AuthUser }) {
 
   async function handleSaveScopes() {
     if (!scopeUser) return;
-    const scopes = selectedCampusIds.map((campusId) => ({ campusId }));
+    const scopes = scopeRules.map((r) => ({
+      campusId: r.campusId || null,
+      subjectId: r.subjectId || null,
+      minGrade: r.minGrade ? Number(r.minGrade) : null,
+      maxGrade: r.maxGrade ? Number(r.maxGrade) : null,
+      onlySpecialized: r.onlySpecialized,
+      onlyNoTA: r.onlyNoTA,
+    }));
     const res = await fetch("/api/users", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -184,7 +223,7 @@ function StaffContent({ user }: { user: AuthUser }) {
     });
     if (res.ok) {
       setScopeUser(null);
-      notify("Đã cập nhật phạm vi cơ sở cho Tổ Quản lý!");
+      notify("Đã cập nhật phân công quản lý!");
       loadAll();
     }
   }
@@ -366,42 +405,62 @@ function StaffContent({ user }: { user: AuthUser }) {
                     <td className="px-4 py-3 text-xs">
                       {u.role === "TA" ? (
                         <div className="flex flex-wrap gap-1">
-                          {u.classAssignments.map((ca) => (
+                          {u.classAssignments.slice(0, 6).map((ca) => (
                             <span key={ca.class.id} className="px-2 py-0.5 rounded bg-orange-50 text-orange-700 font-medium">
                               {ca.class.classCode}
                             </span>
                           ))}
+                          {u.classAssignments.length > 6 && (
+                            <span className="text-slate-500">+{u.classAssignments.length - 6} lớp</span>
+                          )}
                           {u.classAssignments.length === 0 && <span className="text-slate-400">Chưa gán lớp</span>}
                         </div>
-                      ) : u.role === "MANAGEMENT_TEAM" ? (
-                        <div className="flex flex-wrap gap-1">
+                      ) : u.managerScopes.length > 0 ? (
+                        <div className="flex flex-wrap gap-1 max-w-md">
                           {u.managerScopes.map((sc, i) => (
-                            <span key={i} className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 font-medium">
-                              {sc.campus?.name || ""}
-                              {sc.grade ? ` (K${sc.grade})` : ""}
-                              {sc.class ? sc.class.classCode : ""}
+                            <span
+                              key={i}
+                              className={`px-2 py-0.5 rounded font-medium ${
+                                sc.onlyNoTA
+                                  ? "bg-amber-100 text-amber-800"
+                                  : u.role === "CONSULTANT"
+                                  ? "bg-sky-50 text-sky-800"
+                                  : "bg-emerald-50 text-emerald-800"
+                              }`}
+                            >
+                              {formatScopeBadge(sc)}
                             </span>
                           ))}
-                          {u.managerScopes.length === 0 && <span className="text-amber-600">Chưa phân cơ sở</span>}
                         </div>
-                      ) : (
+                      ) : u.role === "ADMIN" || u.role === "ACADEMIC_AFFAIRS" ? (
                         <span className="text-slate-500">Toàn trung tâm</span>
+                      ) : (
+                        <span className="text-amber-600">Chưa phân công</span>
                       )}
                     </td>
                     <td className="px-4 py-3">
                       {isAdminOrAcademic && (
-                        <div className="flex items-center gap-1.5">
-                          {u.role === "MANAGEMENT_TEAM" && (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {(u.role === "MANAGEMENT_TEAM" ||
+                            u.role === "CONSULTANT" ||
+                            u.role === "ACADEMIC_AFFAIRS") && (
                             <button
                               onClick={() => {
                                 setScopeUser(u);
-                                setSelectedCampusIds(
-                                  u.managerScopes.map((s) => s.campus?.id).filter(Boolean) as string[]
+                                setScopeRules(
+                                  u.managerScopes.map((s) => ({
+                                    campusId: s.campus?.id || "",
+                                    subjectId: s.subject?.id || "",
+                                    minGrade: s.minGrade !== null ? String(s.minGrade) : "",
+                                    maxGrade: s.maxGrade !== null ? String(s.maxGrade) : "",
+                                    onlySpecialized: Boolean(s.onlySpecialized),
+                                    onlyNoTA: Boolean(s.onlyNoTA),
+                                  }))
                                 );
                               }}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-semibold hover:bg-emerald-100"
                             >
-                              <Shield className="w-3.5 h-3.5" /> Phân cơ sở
+                              <Shield className="w-3.5 h-3.5" /> Phân công
                             </button>
                           )}
                           <button
@@ -706,6 +765,7 @@ function StaffContent({ user }: { user: AuthUser }) {
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
               >
                 <option value="TA">Trợ giảng</option>
+                <option value="CONSULTANT">Tư vấn cơ sở</option>
                 <option value="MANAGEMENT_TEAM">Tổ Quản lý</option>
                 <option value="ACADEMIC_AFFAIRS">Phòng Giáo vụ</option>
                 {user.role === "ADMIN" && <option value="ADMIN">Admin</option>}
@@ -721,49 +781,163 @@ function StaffContent({ user }: { user: AuthUser }) {
         </div>
       )}
 
-      {/* Modal phân cơ sở cho Tổ Quản lý */}
+      {/* Modal phân công quản lý linh hoạt theo Cơ sở / Môn / Khối / Chuyên / Không TG */}
       {scopeUser && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="font-bold text-lg text-slate-900">Phân cơ sở phụ trách</h3>
+          <div className="bg-white rounded-2xl max-w-3xl w-full p-6 shadow-2xl max-h-[88vh] flex flex-col">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="font-bold text-lg text-slate-900">
+                Phân công quản lý — {scopeUser.fullName}
+              </h3>
               <button onClick={() => setScopeUser(null)} className="text-slate-400">
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <p className="text-xs text-slate-500 mb-4">
-              Chọn các cơ sở mà <strong>{scopeUser.fullName}</strong> được quyền quản lý:
+            <p className="text-xs text-slate-500 mb-3">
+              Thêm từng quy tắc phân công (Cơ sở, Môn học, Khối lớp, Hệ chuyên hoặc Lớp không có Trợ giảng).
             </p>
-            <div className="space-y-2 mb-5">
-              {campuses.map((c) => {
-                const checked = selectedCampusIds.includes(c.id);
-                return (
-                  <label
-                    key={c.id}
-                    className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50"
+
+            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+              {scopeRules.map((rule, idx) => (
+                <div
+                  key={idx}
+                  className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 grid grid-cols-2 sm:grid-cols-6 gap-2 items-center"
+                >
+                  <select
+                    value={rule.campusId}
+                    onChange={(e) =>
+                      setScopeRules((prev) =>
+                        prev.map((r, i) => (i === idx ? { ...r, campusId: e.target.value } : r))
+                      )
+                    }
+                    className="px-2 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
                   >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={(e) =>
-                        setSelectedCampusIds((prev) =>
-                          e.target.checked ? [...prev, c.id] : prev.filter((id) => id !== c.id)
-                        )
-                      }
-                    />
-                    <span className="text-sm font-medium text-slate-800">
-                      {c.name} ({c.code})
-                    </span>
-                  </label>
-                );
-              })}
+                    <option value="">Tất cả CS</option>
+                    {campuses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={rule.subjectId}
+                    onChange={(e) =>
+                      setScopeRules((prev) =>
+                        prev.map((r, i) => (i === idx ? { ...r, subjectId: e.target.value } : r))
+                      )
+                    }
+                    className="px-2 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                  >
+                    <option value="">Tất cả môn</option>
+                    {subjects.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.code})
+                      </option>
+                    ))}
+                  </select>
+
+                  <input
+                    type="number"
+                    min={1}
+                    max={12}
+                    placeholder="Từ khối"
+                    value={rule.minGrade}
+                    onChange={(e) =>
+                      setScopeRules((prev) =>
+                        prev.map((r, i) => (i === idx ? { ...r, minGrade: e.target.value } : r))
+                      )
+                    }
+                    className="px-2 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                  />
+
+                  <input
+                    type="number"
+                    min={1}
+                    max={12}
+                    placeholder="Đến khối"
+                    value={rule.maxGrade}
+                    onChange={(e) =>
+                      setScopeRules((prev) =>
+                        prev.map((r, i) => (i === idx ? { ...r, maxGrade: e.target.value } : r))
+                      )
+                    }
+                    className="px-2 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                  />
+
+                  <div className="flex flex-col gap-1 text-[11px]">
+                    <label className="inline-flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={rule.onlySpecialized}
+                        onChange={(e) =>
+                          setScopeRules((prev) =>
+                            prev.map((r, i) =>
+                              i === idx ? { ...r, onlySpecialized: e.target.checked } : r
+                            )
+                          )
+                        }
+                      />
+                      Chuyên/NC
+                    </label>
+                    <label className="inline-flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={rule.onlyNoTA}
+                        onChange={(e) =>
+                          setScopeRules((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, onlyNoTA: e.target.checked } : r))
+                          )
+                        }
+                      />
+                      Không TG
+                    </label>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setScopeRules((prev) => prev.filter((_, i) => i !== idx))}
+                    className="justify-self-end p-1.5 text-red-600 hover:bg-red-50 rounded-lg"
+                    title="Xóa dòng này"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+              {scopeRules.length === 0 && (
+                <div className="text-xs text-slate-400 text-center py-4">
+                  Chưa có quy tắc nào. Bấm &quot;+ Thêm quy tắc&quot; bên dưới.
+                </div>
+              )}
             </div>
-            <button
-              onClick={handleSaveScopes}
-              className="w-full py-2.5 rounded-xl bg-emerald-600 text-white font-semibold text-sm hover:bg-emerald-700"
-            >
-              Lưu phân công
-            </button>
+
+            <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setScopeRules((prev) => [
+                    ...prev,
+                    {
+                      campusId: "",
+                      subjectId: "",
+                      minGrade: "",
+                      maxGrade: "",
+                      onlySpecialized: false,
+                      onlyNoTA: false,
+                    },
+                  ])
+                }
+                className="px-3.5 py-2 rounded-xl border border-orange-300 text-orange-700 text-xs font-semibold hover:bg-orange-50"
+              >
+                + Thêm quy tắc
+              </button>
+              <button
+                onClick={handleSaveScopes}
+                className="px-5 py-2 rounded-xl bg-emerald-600 text-white font-semibold text-sm hover:bg-emerald-700"
+              >
+                Lưu phân công
+              </button>
+            </div>
           </div>
         </div>
       )}

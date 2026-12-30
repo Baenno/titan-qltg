@@ -134,7 +134,7 @@ async function main() {
       data: [
         { managerId: manager.id, campusId: campusMap.get("GV")! },
         { managerId: manager.id, campusId: campusMap.get("DBP")! },
-        { managerId: manager.id, campusId: campusMap.get("TSC")!, grade: 9 },
+        { managerId: manager.id, campusId: campusMap.get("TSC")!, minGrade: 9, maxGrade: 9 },
       ],
     });
   }

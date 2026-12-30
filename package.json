@@ -11,6 +11,7 @@
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
     "db:seed:demo": "tsx prisma/seed-demo.ts",
+    "db:seed:4000": "tsx prisma/seed-4000.ts",
     "db:studio": "prisma studio"
   },
   "dependencies": {

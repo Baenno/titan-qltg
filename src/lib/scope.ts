@@ -2,16 +2,71 @@ import { prisma } from "./prisma";
 import type { Prisma, Role } from "@prisma/client";
 
 /**
+ * Chuyển danh sách quy tắc ManagerScope của 1 nhân sự thành điều kiện lọc Prisma ClassWhereInput.
+ * Trong 1 dòng quy tắc: các điều kiện kết hợp AND (Cơ sở + Môn + Khối + Chuyên + Không TG).
+ * Giữa nhiều dòng quy tắc: kết hợp OR.
+ */
+async function buildScopesWhere(userId: string): Promise<Prisma.ClassWhereInput> {
+  const scopes = await prisma.managerScope.findMany({
+    where: { managerId: userId },
+  });
+
+  if (scopes.length === 0) {
+    return { id: "__no_scope__" };
+  }
+
+  const orConditions: Prisma.ClassWhereInput[] = [];
+  for (const s of scopes) {
+    if (s.classId) {
+      orConditions.push({ id: s.classId });
+      continue;
+    }
+
+    const cond: Prisma.ClassWhereInput = {};
+    if (s.campusId) cond.campusId = s.campusId;
+    if (s.subjectId) cond.subjectId = s.subjectId;
+
+    if (s.minGrade !== null || s.maxGrade !== null) {
+      cond.grade = {
+        ...(s.minGrade !== null ? { gte: s.minGrade } : {}),
+        ...(s.maxGrade !== null ? { lte: s.maxGrade } : {}),
+      };
+    }
+
+    if (s.onlySpecialized) {
+      cond.isSpecialized = true;
+    }
+
+    if (s.onlyNoTA) {
+      cond.tas = { none: {} };
+    }
+
+    orConditions.push(cond);
+  }
+
+  return orConditions.length > 0 ? { OR: orConditions } : { id: "__no_scope__" };
+}
+
+/**
  * Tạo điều kiện lọc Class theo quyền truy cập của người dùng:
- * - ADMIN, ACADEMIC_AFFAIRS: toàn bộ lớp
- * - MANAGEMENT_TEAM: các lớp khớp với ManagerScope (theo campusId / campusId+grade / classId)
+ * - ADMIN: toàn bộ lớp
+ * - ACADEMIC_AFFAIRS: toàn bộ lớp (nếu myScopeOnly=true sẽ lọc đúng lớp được giao trực tiếp như K.Oanh / H.Anh)
+ * - MANAGEMENT_TEAM & CONSULTANT: các lớp khớp với ManagerScope
  * - TA: các lớp được phân công trong ClassTA
  */
 export async function buildClassAccessWhere(
   userId: string,
-  role: Role
+  role: Role,
+  options?: { myScopeOnly?: boolean }
 ): Promise<Prisma.ClassWhereInput> {
-  if (role === "ADMIN" || role === "ACADEMIC_AFFAIRS") {
+  if (role === "ADMIN") {
+    return {};
+  }
+
+  if (role === "ACADEMIC_AFFAIRS") {
+    if (options?.myScopeOnly) {
+      return buildScopesWhere(userId);
+    }
     return {};
   }
 
@@ -23,28 +78,8 @@ export async function buildClassAccessWhere(
     };
   }
 
-  // MANAGEMENT_TEAM
-  const scopes = await prisma.managerScope.findMany({
-    where: { managerId: userId },
-  });
-
-  if (scopes.length === 0) {
-    // Nếu chưa được phân phạm vi cụ thể, không trả về lớp nào để đảm bảo an toàn
-    return { id: "__no_scope__" };
-  }
-
-  const orConditions: Prisma.ClassWhereInput[] = [];
-  for (const s of scopes) {
-    if (s.classId) {
-      orConditions.push({ id: s.classId });
-    } else if (s.campusId && s.grade !== null) {
-      orConditions.push({ campusId: s.campusId, grade: s.grade });
-    } else if (s.campusId) {
-      orConditions.push({ campusId: s.campusId });
-    }
-  }
-
-  return orConditions.length > 0 ? { OR: orConditions } : { id: "__no_scope__" };
+  // MANAGEMENT_TEAM & CONSULTANT
+  return buildScopesWhere(userId);
 }
 
 export async function canAccessClass(

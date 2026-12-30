@@ -5,10 +5,12 @@ import { useRouter } from "next/navigation";
 import { Lock, Mail, LogIn, Sparkles } from "lucide-react";
 
 const DEMO_ACCOUNTS = [
-  { label: "Admin", email: "admin@qltg.vn", pass: "Admin@123", color: "bg-slate-800 text-white" },
-  { label: "Phòng Giáo vụ", email: "giaovu@qltg.vn", pass: "Giaovu@123", color: "bg-indigo-600 text-white" },
-  { label: "Tổ Quản lý", email: "quanly@qltg.vn", pass: "Quanly@123", color: "bg-emerald-600 text-white" },
-  { label: "Trợ giảng (có cảnh báo)", email: "truong.ta@qltg.vn", pass: "Trogiang@123", color: "bg-amber-600 text-white" },
+  { label: "Admin", email: "admin@titan.edu.vn", pass: "Admin@123", color: "bg-slate-800 text-white" },
+  { label: "Giáo vụ (K.Oanh)", email: "k.oanh@titan.edu.vn", pass: "Giaovu@123", color: "bg-indigo-600 text-white" },
+  { label: "Tổ QL (Đ.Linh)", email: "d.linh@titan.edu.vn", pass: "Quanly@123", color: "bg-emerald-600 text-white" },
+  { label: "Tư vấn (PNT)", email: "tuvan.pnt@titan.edu.vn", pass: "Tuvan@123", color: "bg-sky-600 text-white" },
+  { label: "Trợ giảng 01 (Demo)", email: "ta01@demo.titan.local", pass: "Trogiang@123", color: "bg-orange-600 text-white" },
+  { label: "Giáo vụ (V.Giau)", email: "v.giau@titan.edu.vn", pass: "Giaovu@123", color: "bg-purple-600 text-white" },
 ];
 
 export default function LoginPage() {

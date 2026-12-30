@@ -48,6 +48,7 @@ export async function GET(req: Request) {
       managerScopes: {
         include: {
           campus: { select: { id: true, name: true, code: true } },
+          subject: { select: { id: true, name: true, code: true } },
           class: { select: { id: true, classCode: true } },
         },
       },
@@ -149,20 +150,41 @@ export async function PATCH(req: Request) {
     }
 
     if (action === "update_scopes") {
-      // Phân phạm vi cơ sở / khối / lớp cho Tổ Quản lý
-      const scopes: Array<{ campusId?: string | null; grade?: number | null; classId?: string | null }> =
-        Array.isArray(body.scopes) ? body.scopes : [];
+      // Phân phạm vi cơ sở / môn / khối / chuyên / lớp không TG cho Tổ QL, Giáo vụ, Tư vấn
+      const scopes: Array<{
+        campusId?: string | null;
+        subjectId?: string | null;
+        minGrade?: number | string | null;
+        maxGrade?: number | string | null;
+        onlySpecialized?: boolean;
+        onlyNoTA?: boolean;
+        classId?: string | null;
+      }> = Array.isArray(body.scopes) ? body.scopes : [];
 
       await prisma.$transaction([
         prisma.managerScope.deleteMany({ where: { managerId: id } }),
-        prisma.managerScope.createMany({
-          data: scopes.map((s) => ({
-            managerId: id,
-            campusId: s.campusId || null,
-            grade: s.grade !== undefined && s.grade !== null && s.grade !== ("" as unknown) ? Number(s.grade) : null,
-            classId: s.classId || null,
-          })),
-        }),
+        ...(scopes.length > 0
+          ? [
+              prisma.managerScope.createMany({
+                data: scopes.map((s) => ({
+                  managerId: id,
+                  campusId: s.campusId || null,
+                  subjectId: s.subjectId || null,
+                  minGrade:
+                    s.minGrade !== undefined && s.minGrade !== null && s.minGrade !== ""
+                      ? Number(s.minGrade)
+                      : null,
+                  maxGrade:
+                    s.maxGrade !== undefined && s.maxGrade !== null && s.maxGrade !== ""
+                      ? Number(s.maxGrade)
+                      : null,
+                  onlySpecialized: Boolean(s.onlySpecialized),
+                  onlyNoTA: Boolean(s.onlyNoTA),
+                  classId: s.classId || null,
+                })),
+              }),
+            ]
+          : []),
       ]);
       return NextResponse.json({ ok: true });
     }

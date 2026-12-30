@@ -19,7 +19,7 @@ export interface ParsedClassCode {
   isSpecialized: boolean;
 }
 
-const KNOWN_SUBJECTS = ["IQ", "KH", "T", "L", "H", "E", "V"];
+const KNOWN_SUBJECTS = ["IQ", "KH", "SH", "T", "L", "H", "E", "V"];
 const KNOWN_SHIFTS = [
   "CN_S",
   "PCN",
@@ -39,7 +39,7 @@ const KNOWN_SHIFTS = [
 
 function resolveCampusCode(prefix: string, grade: number): string {
   if (!prefix) {
-    return grade >= 10 ? "DBP" : "TSC";
+    return grade >= 10 ? "DBP" : "PNT";
   }
   if (prefix === "1") return "XH";
   if (prefix === "2") return "LDH";

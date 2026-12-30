@@ -34,6 +34,8 @@ function ClassesContent({ user }: { user: AuthUser }) {
   const [campusId, setCampusId] = useState(searchParams.get("campusId") || "");
   const [subjectId, setSubjectId] = useState("");
   const [grade, setGrade] = useState("");
+  const [noTA, setNoTA] = useState(false);
+  const [myScope, setMyScope] = useState(false);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -64,6 +66,8 @@ function ClassesContent({ user }: { user: AuthUser }) {
       ...(campusId ? { campusId } : {}),
       ...(subjectId ? { subjectId } : {}),
       ...(grade ? { grade } : {}),
+      ...(noTA ? { noTA: "true" } : {}),
+      ...(myScope ? { myScope: "true" } : {}),
       ...(search ? { search } : {}),
     });
     const res = await fetch(`/api/classes?${qs.toString()}`);
@@ -72,7 +76,7 @@ function ClassesContent({ user }: { user: AuthUser }) {
     setTotal(data.pagination?.total || 0);
     setTotalPages(data.pagination?.totalPages || 1);
     setLoading(false);
-  }, [page, campusId, subjectId, grade, search]);
+  }, [page, campusId, subjectId, grade, noTA, myScope, search]);
 
   useEffect(() => {
     loadClasses();
@@ -118,64 +122,95 @@ function ClassesContent({ user }: { user: AuthUser }) {
       </div>
 
       {/* Bộ lọc */}
-      <div className="bg-white rounded-2xl p-3.5 border border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-        <div className="relative lg:col-span-2">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-          <input
-            value={search}
+      <div className="bg-white rounded-2xl p-3.5 border border-slate-200 space-y-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+          <div className="relative lg:col-span-2">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+            <input
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Tìm mã lớp, tên giáo viên, trợ giảng..."
+              className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-xl text-sm"
+            />
+          </div>
+          <select
+            value={campusId}
             onChange={(e) => {
-              setSearch(e.target.value);
+              setCampusId(e.target.value);
               setPage(1);
             }}
-            placeholder="Tìm mã lớp, tên giáo viên, trợ giảng..."
-            className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-xl text-sm"
-          />
+            className="px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
+          >
+            <option value="">Tất cả cơ sở</option>
+            {meta.campuses.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={grade}
+            onChange={(e) => {
+              setGrade(e.target.value);
+              setPage(1);
+            }}
+            className="px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
+          >
+            <option value="">Tất cả khối (1–12)</option>
+            {Array.from({ length: 12 }, (_, i) => i + 1).map((g) => (
+              <option key={g} value={g}>
+                Khối {g}
+              </option>
+            ))}
+          </select>
+          <select
+            value={subjectId}
+            onChange={(e) => {
+              setSubjectId(e.target.value);
+              setPage(1);
+            }}
+            className="px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
+          >
+            <option value="">Tất cả môn học</option>
+            {meta.subjects.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name} ({s.code})
+              </option>
+            ))}
+          </select>
         </div>
-        <select
-          value={campusId}
-          onChange={(e) => {
-            setCampusId(e.target.value);
-            setPage(1);
-          }}
-          className="px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
-        >
-          <option value="">Tất cả cơ sở</option>
-          {meta.campuses.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-        <select
-          value={grade}
-          onChange={(e) => {
-            setGrade(e.target.value);
-            setPage(1);
-          }}
-          className="px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
-        >
-          <option value="">Tất cả khối (1–12)</option>
-          {Array.from({ length: 12 }, (_, i) => i + 1).map((g) => (
-            <option key={g} value={g}>
-              Khối {g}
-            </option>
-          ))}
-        </select>
-        <select
-          value={subjectId}
-          onChange={(e) => {
-            setSubjectId(e.target.value);
-            setPage(1);
-          }}
-          className="px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
-        >
-          <option value="">Tất cả môn học</option>
-          {meta.subjects.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name} ({s.code})
-            </option>
-          ))}
-        </select>
+
+        {user.role !== "TA" && (
+          <div className="flex items-center gap-4 flex-wrap pt-1 text-xs">
+            <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={noTA}
+                onChange={(e) => {
+                  setNoTA(e.target.checked);
+                  setPage(1);
+                }}
+              />
+              Chỉ hiển thị lớp chưa có Trợ giảng
+            </label>
+            {user.role === "ACADEMIC_AFFAIRS" && (
+              <label className="inline-flex items-center gap-1.5 font-semibold text-orange-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={myScope}
+                  onChange={(e) => {
+                    setMyScope(e.target.checked);
+                    setPage(1);
+                  }}
+                />
+                Chỉ xem lớp tôi trực tiếp phụ trách (theo phân công)
+              </label>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Danh sách lớp dạng thẻ responsive (rất tiện trên mobile) */}

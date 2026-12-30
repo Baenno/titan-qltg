@@ -25,7 +25,7 @@ export interface AuthUser {
   email: string;
   fullName: string;
   phone?: string | null;
-  role: "ADMIN" | "ACADEMIC_AFFAIRS" | "MANAGEMENT_TEAM" | "TA";
+  role: "ADMIN" | "ACADEMIC_AFFAIRS" | "MANAGEMENT_TEAM" | "CONSULTANT" | "TA";
   mustChangePassword: boolean;
 }
 
@@ -59,6 +59,7 @@ const ROLE_BADGE: Record<string, { label: string; cls: string }> = {
   ADMIN: { label: "Admin", cls: "bg-slate-900 text-white" },
   ACADEMIC_AFFAIRS: { label: "Phòng Giáo vụ", cls: "bg-indigo-100 text-indigo-800" },
   MANAGEMENT_TEAM: { label: "Tổ Quản lý", cls: "bg-emerald-100 text-emerald-800" },
+  CONSULTANT: { label: "Tư vấn cơ sở", cls: "bg-sky-100 text-sky-800" },
   TA: { label: "Trợ giảng", cls: "bg-amber-100 text-amber-800" },
 };
 
@@ -223,16 +224,18 @@ export default function AppShell({
     );
   }
 
-  const isManager = user.role !== "TA";
+  const isManager =
+    user.role === "ADMIN" || user.role === "ACADEMIC_AFFAIRS" || user.role === "MANAGEMENT_TEAM";
   const isAdminOrAcademic = user.role === "ADMIN" || user.role === "ACADEMIC_AFFAIRS";
+  const isConsultant = user.role === "CONSULTANT";
 
   const navItems = [
     { href: "/", label: "Tổng quan", icon: LayoutDashboard, show: true },
     { href: "/schedule", label: "Thời khóa biểu", icon: CalendarDays, show: true },
     { href: "/classes", label: user.role === "TA" ? "Lớp của tôi" : "Lớp học", icon: BookOpen, show: true },
-    { href: "/meetings", label: "Lịch họp TG", icon: UsersRound, show: true },
+    { href: "/meetings", label: "Lịch họp TG", icon: UsersRound, show: !isConsultant },
     { href: "/students", label: "Học sinh", icon: Users, show: true },
-    { href: "/tasks", label: "Nhiệm vụ & Cảnh báo", icon: CheckSquare, show: true },
+    { href: "/tasks", label: "Nhiệm vụ & Cảnh báo", icon: CheckSquare, show: !isConsultant },
     { href: "/staff", label: "Nhân sự & Lịch nghỉ", icon: UserCog, show: isManager },
     { href: "/import", label: "Import / Export", icon: FileSpreadsheet, show: isAdminOrAcademic },
   ].filter((i) => i.show);

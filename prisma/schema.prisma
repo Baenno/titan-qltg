@@ -11,6 +11,7 @@ enum Role {
   ADMIN
   ACADEMIC_AFFAIRS
   MANAGEMENT_TEAM
+  CONSULTANT
   TA
 }
 
@@ -121,7 +122,8 @@ model Subject {
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
 
-  classes   Class[]
+  classes       Class[]
+  managerScopes ManagerScope[]
 }
 
 model Teacher {
@@ -201,19 +203,25 @@ model ClassTA {
 }
 
 model ManagerScope {
-  id        String   @id @default(cuid())
-  managerId String
-  campusId  String?
-  grade     Int?
-  classId   String?
-  createdAt DateTime @default(now())
+  id              String   @id @default(cuid())
+  managerId       String
+  campusId        String?
+  subjectId       String?
+  minGrade        Int?
+  maxGrade        Int?
+  onlySpecialized Boolean  @default(false)
+  onlyNoTA        Boolean  @default(false)
+  classId         String?
+  createdAt       DateTime @default(now())
 
-  manager   User     @relation(fields: [managerId], references: [id], onDelete: Cascade)
-  campus    Campus?  @relation(fields: [campusId], references: [id], onDelete: Cascade)
-  class     Class?   @relation(fields: [classId], references: [id], onDelete: Cascade)
+  manager         User     @relation(fields: [managerId], references: [id], onDelete: Cascade)
+  campus          Campus?  @relation(fields: [campusId], references: [id], onDelete: Cascade)
+  subject         Subject? @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  class           Class?   @relation(fields: [classId], references: [id], onDelete: Cascade)
 
   @@index([managerId])
   @@index([campusId])
+  @@index([subjectId])
   @@index([classId])
 }
 

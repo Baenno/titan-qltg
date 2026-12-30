@@ -14,11 +14,15 @@ export async function GET(req: Request) {
   const campusId = searchParams.get("campusId") || "";
   const subjectId = searchParams.get("subjectId") || "";
   const grade = searchParams.get("grade") || "";
+  const noTA = searchParams.get("noTA") === "true";
+  const myScope = searchParams.get("myScope") === "true";
   const search = (searchParams.get("search") || "").trim();
   const page = Math.max(1, Number(searchParams.get("page") || 1));
   const pageSize = Math.min(100, Math.max(10, Number(searchParams.get("pageSize") || 30)));
 
-  const accessWhere = await buildClassAccessWhere(auth.user.id, auth.user.role);
+  const accessWhere = await buildClassAccessWhere(auth.user.id, auth.user.role, {
+    myScopeOnly: myScope,
+  });
 
   const where = {
     AND: [
@@ -27,6 +31,7 @@ export async function GET(req: Request) {
       campusId ? { campusId } : {},
       subjectId ? { subjectId } : {},
       grade ? { grade: Number(grade) } : {},
+      noTA ? { tas: { none: {} } } : {},
       search
         ? {
             OR: [
