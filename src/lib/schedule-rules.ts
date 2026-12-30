@@ -66,6 +66,12 @@ export const EXACT_CLASS_SCHEDULES: Record<string, OfficialSchedule> = {
   "2E9F": { daysOfWeek: "3 - 5", timeRange: "19:30 - 21:00" },
   "3E9A": { daysOfWeek: "4 - 6", timeRange: "17:45 - 19:15" },
   "3E9B": { daysOfWeek: "4 - 6", timeRange: "19:30 - 21:00" },
+  // IQ bổ sung
+  "1IQ4B2": { daysOfWeek: "2", timeRange: "19:30 - 21:00" },
+  "3IQ5D7": { daysOfWeek: "7", timeRange: "17:45 - 19:15" },
+  // Sinh học 12
+  "S12CN": { daysOfWeek: "CN", timeRange: "08:00 - 11:15" },
+  "S12CN2": { daysOfWeek: "CN", timeRange: "08:00 - 11:15" },
 };
 
 // Bảng 1: Quy tắc chung theo (Môn -> Mã ca)
@@ -83,10 +89,12 @@ export const SUBJECT_SHIFT_RULES: Record<string, Record<string, OfficialSchedule
   },
   IQ: {
     A2: { daysOfWeek: "2", timeRange: "17:30 - 19:00" },
+    B2: { daysOfWeek: "2", timeRange: "19:30 - 21:00" },
     A4: { daysOfWeek: "4", timeRange: "17:30 - 19:00" },
     A6: { daysOfWeek: "6", timeRange: "17:30 - 19:00" },
     D3: { daysOfWeek: "3", timeRange: "17:30 - 19:00" },
     D5: { daysOfWeek: "5", timeRange: "17:30 - 19:00" },
+    D7: { daysOfWeek: "7", timeRange: "17:45 - 19:15" },
     P: { daysOfWeek: "7", timeRange: "08:00 - 09:30" },
     Q: { daysOfWeek: "7", timeRange: "10:00 - 11:30" },
     T: { daysOfWeek: "7", timeRange: "14:00 - 15:30" },
@@ -114,6 +122,9 @@ export const SUBJECT_SHIFT_RULES: Record<string, Record<string, OfficialSchedule
     CN: { daysOfWeek: "CN", timeRange: "08:00 - 11:15" },
     "12A": { daysOfWeek: "2 - 4 - 6", timeRange: "17:45 - 19:15" },
     "12B": { daysOfWeek: "2 - 4 - 6", timeRange: "19:30 - 21:00" },
+    "12D": { daysOfWeek: "3 - 5 - 7", timeRange: "17:45 - 19:15" },
+    "12F": { daysOfWeek: "3 - 5 - 7", timeRange: "19:30 - 21:00" },
+    "12U7": { daysOfWeek: "7", timeRange: "13:30 - 17:30" },
     "12CN": { daysOfWeek: "CN", timeRange: "07:30 - 11:30" },
   },
   L: {
@@ -125,9 +136,20 @@ export const SUBJECT_SHIFT_RULES: Record<string, Record<string, OfficialSchedule
     CN: { daysOfWeek: "CN", timeRange: "08:00 - 11:15" },
     "12A": { daysOfWeek: "2 - 4 - 6", timeRange: "17:45 - 19:15" },
     "12B": { daysOfWeek: "2 - 4 - 6", timeRange: "19:30 - 21:00" },
+    "12D": { daysOfWeek: "3 - 5 - 7", timeRange: "17:45 - 19:15" },
+    "12F": { daysOfWeek: "3 - 5 - 7", timeRange: "19:30 - 21:00" },
+    "12U7": { daysOfWeek: "7", timeRange: "13:30 - 17:30" },
     "12CN": { daysOfWeek: "CN", timeRange: "07:30 - 11:30" },
   },
   V: {
+    A2: { daysOfWeek: "2", timeRange: "17:45 - 19:15" },
+    B2: { daysOfWeek: "2", timeRange: "19:30 - 21:00" },
+    D3: { daysOfWeek: "3", timeRange: "17:45 - 19:15" },
+    A4: { daysOfWeek: "4", timeRange: "17:45 - 19:15" },
+    D5: { daysOfWeek: "5", timeRange: "17:45 - 19:15" },
+    A6: { daysOfWeek: "6", timeRange: "17:45 - 19:15" },
+    D7: { daysOfWeek: "7", timeRange: "17:45 - 19:15" },
+    F7: { daysOfWeek: "7", timeRange: "19:30 - 21:00" },
     A: { daysOfWeek: "4 - 6", timeRange: "17:45 - 19:15" },
     B: { daysOfWeek: "4 - 6", timeRange: "19:30 - 21:00" },
     D: { daysOfWeek: "3 - 5", timeRange: "17:45 - 19:15" },
@@ -147,6 +169,11 @@ export const SUBJECT_SHIFT_RULES: Record<string, Record<string, OfficialSchedule
     F: { daysOfWeek: "3 - 5", timeRange: "19:30 - 21:00" },
     PCN: { daysOfWeek: "7 - CN", timeRange: "08:00 - 09:30" },
     QCN: { daysOfWeek: "7 - CN", timeRange: "10:00 - 11:30" },
+    U7: { daysOfWeek: "7", timeRange: "14:00 - 17:15" },
+  },
+  S: {
+    CN: { daysOfWeek: "CN", timeRange: "08:00 - 11:15" },
+    "12CN": { daysOfWeek: "CN", timeRange: "08:00 - 11:15" },
   },
 };
 

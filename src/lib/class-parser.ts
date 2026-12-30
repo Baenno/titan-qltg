@@ -19,7 +19,7 @@ export interface ParsedClassCode {
   isSpecialized: boolean;
 }
 
-const KNOWN_SUBJECTS = ["IQ", "KH", "T", "L", "H", "E", "V"];
+const KNOWN_SUBJECTS = ["IQ", "KH", "T", "L", "H", "E", "V", "S"];
 const KNOWN_SHIFTS = [
   "CN_S1",
   "CN_S2",
@@ -31,8 +31,11 @@ const KNOWN_SHIFTS = [
   "A2",
   "A4",
   "A6",
+  "B2",
   "D3",
   "D5",
+  "D7",
+  "F7",
   "CN",
   "A",
   "B",
