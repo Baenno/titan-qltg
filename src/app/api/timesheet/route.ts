@@ -63,6 +63,17 @@ export async function GET(req: Request) {
         subject: { select: { name: true, code: true } },
         teachers: { include: { teacher: { select: { id: true, fullName: true } } } },
         tas: { include: { ta: { select: { id: true, fullName: true, email: true, phone: true } } } },
+        substitutes: {
+          where: {
+            isActive: true,
+            startDate: { lte: dayEnd },
+            endDate: { gte: dayStart },
+          },
+          include: {
+            substituteTa: { select: { id: true, fullName: true, email: true, phone: true } },
+          },
+        },
+        _count: { select: { students: { where: { status: "ACTIVE" } } } },
       },
       orderBy: [{ startTime: "asc" }, { classCode: "asc" }],
       take: 120,
@@ -71,6 +82,9 @@ export async function GET(req: Request) {
       where: {
         workDate: { gte: dayStart, lte: dayEnd },
         ...(user.role === "TA" ? { userId: user.id } : {}),
+      },
+      include: {
+        lockedBy: { select: { fullName: true } },
       },
     }),
     prisma.workTimesheet.findMany({
@@ -212,10 +226,43 @@ export async function POST(req: Request) {
       teacherId?: string | null;
       status: AttendanceStatus;
       substituteName?: string | null;
+      isSubstitute?: boolean;
+      lockByConsultant?: boolean;
       note?: string | null;
     }> = Array.isArray(body.items) ? body.items : [];
 
+    // Lấy sĩ số đang theo học (ACTIVE) cho các lớp liên quan để tự động lưu snapshot tính lương
+    const uniqueClassIds = Array.from(new Set(items.map((i) => i.classId)));
+    const [activeCounts, regularClassTAs, existingEntries] = await Promise.all([
+      prisma.classStudent.groupBy({
+        by: ["classId"],
+        where: { classId: { in: uniqueClassIds }, status: "ACTIVE" },
+        _count: { _all: true },
+      }),
+      prisma.classTA.findMany({
+        where: { classId: { in: uniqueClassIds } },
+        select: { classId: true, taId: true },
+      }),
+      prisma.workTimesheet.findMany({
+        where: {
+          classId: { in: uniqueClassIds },
+          workDate,
+        },
+        select: { classId: true, targetKey: true, isLockedByConsultant: true },
+      }),
+    ]);
+
+    const activeCountMap = new Map(activeCounts.map((c) => [c.classId, c._count._all]));
+    const regularTASet = new Set(regularClassTAs.map((r) => `${r.classId}_${r.taId}`));
+    const lockedKeySet = new Set(
+      existingEntries
+        .filter((e) => e.isLockedByConsultant)
+        .map((e) => `${e.classId}_${e.targetKey}`)
+    );
+
     const ops = [];
+    const skippedLocked: string[] = [];
+
     for (const item of items) {
       if (user.role === "TA") {
         // TG chỉ tự chấm công cho chính mình
@@ -229,7 +276,30 @@ export async function POST(req: Request) {
           ? `TA_${item.userId}`
           : `TEACHER_${item.teacherId || "PRIMARY"}`;
 
+      // Nếu Tư vấn đã khóa buổi chấm công này thì TG không thể tự sửa lại!
+      if (user.role === "TA" && lockedKeySet.has(`${item.classId}_${targetKey}`)) {
+        skippedLocked.push(item.classId);
+        continue;
+      }
+
       const subName = item.substituteName ? String(item.substituteName).trim() : null;
+      // Tự động nhận diện ca đi thay: nếu userId KHÔNG phải TG chính của lớp đó -> isSubstitute = true
+      const isSubShift =
+        item.personType === "TA" && item.userId
+          ? Boolean(item.isSubstitute) || !regularTASet.has(`${item.classId}_${item.userId}`)
+          : Boolean(subName);
+
+      const snapshotCount = activeCountMap.get(item.classId) ?? 0;
+      const canSetLock =
+        user.role === "CONSULTANT" || user.role === "ADMIN" || user.role === "ACADEMIC_AFFAIRS";
+      const lockPatch =
+        canSetLock && item.lockByConsultant !== undefined
+          ? {
+              isLockedByConsultant: Boolean(item.lockByConsultant),
+              lockedById: item.lockByConsultant ? user.id : null,
+              lockedAt: item.lockByConsultant ? new Date() : null,
+            }
+          : {};
 
       ops.push(
         prisma.workTimesheet.upsert({
@@ -244,9 +314,11 @@ export async function POST(req: Request) {
             monthKey,
             status: item.status,
             substituteName: subName,
-            isSubstitute: Boolean(subName),
+            isSubstitute: isSubShift,
+            studentCountSnapshot: snapshotCount,
             note: item.note ? String(item.note).trim() : null,
             recordedById: user.id,
+            ...lockPatch,
           },
           create: {
             monthKey,
@@ -258,11 +330,20 @@ export async function POST(req: Request) {
             teacherId: item.personType === "TEACHER" ? item.teacherId || null : null,
             status: item.status,
             substituteName: subName,
-            isSubstitute: Boolean(subName),
+            isSubstitute: isSubShift,
+            studentCountSnapshot: snapshotCount,
             note: item.note ? String(item.note).trim() : null,
             recordedById: user.id,
+            ...lockPatch,
           },
         })
+      );
+    }
+
+    if (user.role === "TA" && ops.length === 0 && skippedLocked.length > 0) {
+      return NextResponse.json(
+        { error: "Tư vấn đã xác nhận và khóa buổi chấm công này. Bạn không thể tự chỉnh sửa." },
+        { status: 403 }
       );
     }
 
@@ -338,13 +419,44 @@ export async function POST(req: Request) {
 }
 
 export async function PATCH(req: Request) {
-  const auth = await requireRole(["ADMIN", "ACADEMIC_AFFAIRS"]);
+  const auth = await requireRole(["ADMIN", "ACADEMIC_AFFAIRS", "CONSULTANT"]);
   if (auth.error || !auth.user) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
 
   try {
     const body = await req.json();
+
+    // Tư vấn / Phòng Giáo vụ / Admin khóa hoặc mở khóa 1 bản ghi chấm công theo ngày
+    if (body.action === "toggle_entry_lock") {
+      const entryId = String(body.entryId || "").trim();
+      const isLockedByConsultant = Boolean(body.isLockedByConsultant);
+      if (!entryId) return NextResponse.json({ error: "Thiếu mã bản ghi chấm công" }, { status: 400 });
+
+      const entry = await prisma.workTimesheet.findUnique({ where: { id: entryId } });
+      if (!entry) return NextResponse.json({ error: "Không tìm thấy bản ghi chấm công" }, { status: 404 });
+
+      if (!(await canAccessClass(auth.user.id, auth.user.role, entry.classId))) {
+        return NextResponse.json({ error: "Không có quyền khóa chấm công lớp này" }, { status: 403 });
+      }
+
+      const updated = await prisma.workTimesheet.update({
+        where: { id: entryId },
+        data: {
+          isLockedByConsultant,
+          lockedById: isLockedByConsultant ? auth.user.id : null,
+          lockedAt: isLockedByConsultant ? new Date() : null,
+        },
+      });
+      return NextResponse.json({ ok: true, entry: updated });
+    }
+
+    if (auth.user.role === "CONSULTANT") {
+      return NextResponse.json(
+        { error: "Chỉ Admin và Phòng Giáo vụ mới có quyền khóa tháng hoặc đổi ngưỡng cảnh báo" },
+        { status: 403 }
+      );
+    }
 
     if (body.action === "toggle_lock") {
       const monthKey = String(body.monthKey || "").trim();

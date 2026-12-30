@@ -25,6 +25,10 @@ import {
   Download,
   ArrowUpDown,
   PhoneCall,
+  UserPlus,
+  ShieldAlert,
+  Lock,
+  Trash2,
 } from "lucide-react";
 
 interface ClassDetail {
@@ -39,6 +43,15 @@ interface ClassDetail {
   subject: { name: string };
   teachers: Array<{ dayLabel: string | null; teacher: { id: string; fullName: string } }>;
   tas: Array<{ ta: { id: string; fullName: string; phone: string | null; email: string } }>;
+  substitutes?: Array<{
+    id: string;
+    startDate: string;
+    endDate: string;
+    sessionCount: number;
+    note: string | null;
+    substituteTa: { id: string; fullName: string; phone: string | null; email: string };
+    assignedBy?: { fullName: string } | null;
+  }>;
   students: Array<{
     id: string;
     status: "ACTIVE" | "PAUSED" | "DROPPED" | "TRANSFERRED";
@@ -176,8 +189,46 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
   const [sessionSaved, setSessionSaved] = useState(false);
   const [topic, setTopic] = useState("");
   const [homeworkTotal, setHomeworkTotal] = useState<string>("");
+  const [dayProgress, setDayProgress] = useState<{
+    activeStudentsCount: number;
+    attendanceDone: boolean;
+    attendanceCount: number;
+    homeworkDone: boolean;
+    homeworkTotal: number | null;
+    homeworkGradedCount: number;
+    taAbsentToday: boolean;
+    taTimesheets: Array<{
+      id: string;
+      userId: string | null;
+      taName: string;
+      status: string;
+      isSubstitute: boolean;
+      substituteName: string | null;
+      studentCountSnapshot: number | null;
+      isLockedByConsultant: boolean;
+      lockedByName: string | null;
+    }>;
+  } | null>(null);
+  const [perms, setPerms] = useState({
+    canEditAttendance: user.role === "ADMIN" || user.role === "TA",
+    canEditHomework: user.role === "ADMIN" || user.role === "TA",
+    canEditParentCalls: user.role === "ADMIN" || user.role === "TA",
+    isReadOnly: user.role === "ACADEMIC_AFFAIRS" || user.role === "MANAGEMENT_TEAM",
+  });
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState("");
+
+  // Thêm TG đi thay tạm thời
+  const canManageSubstitutes = user.role !== "TA";
+  const [showAddSub, setShowAddSub] = useState(false);
+  const [allTAs, setAllTAs] = useState<Array<{ id: string; fullName: string; phone: string | null }>>([]);
+  const [subSearch, setSubSearch] = useState("");
+  const [subForm, setSubForm] = useState({
+    substituteTaId: "",
+    startDate: toYMD(new Date()),
+    sessionCount: 1,
+    note: "",
+  });
 
   // Báo nghỉ / buổi bù
   const [showNewSession, setShowNewSession] = useState(false);
@@ -253,6 +304,8 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
       const data = await res.json();
       setRows(data.rows || []);
       setSessionSaved(Boolean(data.session));
+      setDayProgress(data.dayProgress || null);
+      if (data.permissions) setPerms(data.permissions);
       setTopic(data.session?.topic || "");
       setHomeworkTotal(
         data.session?.homeworkTotal !== null && data.session?.homeworkTotal !== undefined
@@ -402,8 +455,66 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
     setSaving(false);
     if (res.ok) {
       setSessionSaved(true);
-      showToast(`Đã lưu điểm danh & BTVN ngày ${selectedDate} cho ${activeItems.length} HS!`);
+      showToast(
+        perms.canEditHomework
+          ? `Đã lưu điểm danh & BTVN ngày ${selectedDate} cho ${activeItems.length} HS!`
+          : `Đã lưu điểm danh thay ngày ${selectedDate} cho ${activeItems.length} HS!`
+      );
       loadAttendanceByDate(selectedDate);
+      loadClass();
+    } else {
+      const errData = await res.json().catch(() => ({}));
+      showToast(errData.error || "Không thể lưu điểm danh");
+    }
+  }
+
+  async function openAddSubModal() {
+    setShowAddSub(true);
+    if (allTAs.length === 0) {
+      const res = await fetch("/api/tas?limit=250");
+      if (res.ok) {
+        const d = await res.json();
+        setAllTAs((d.tas || []).map((t: { id: string; fullName: string; phone: string | null }) => ({
+          id: t.id,
+          fullName: t.fullName,
+          phone: t.phone,
+        })));
+      }
+    }
+  }
+
+  async function handleAddSubstitute(e: React.FormEvent) {
+    e.preventDefault();
+    if (!subForm.substituteTaId) return;
+    const res = await fetch("/api/substitutes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        classId,
+        substituteTaId: subForm.substituteTaId,
+        replacedTaId: cls?.tas[0]?.ta.id || null,
+        startDate: subForm.startDate,
+        sessionCount: Number(subForm.sessionCount || 1),
+        note: subForm.note,
+      }),
+    });
+    const d = await res.json();
+    if (res.ok) {
+      setShowAddSub(false);
+      setSubForm({ substituteTaId: "", startDate: toYMD(new Date()), sessionCount: 1, note: "" });
+      showToast("Đã thêm Trợ giảng đi thay tạm thời!");
+      loadClass();
+      loadAttendanceByDate(selectedDate);
+    } else {
+      alert(d.error || "Không thể thêm TG đi thay");
+    }
+  }
+
+  async function handleRemoveSubstitute(subId: string) {
+    if (!confirm("Hủy phân công Trợ giảng đi thay này?")) return;
+    const res = await fetch(`/api/substitutes?id=${subId}`, { method: "DELETE" });
+    if (res.ok) {
+      showToast("Đã hủy phân công TG đi thay!");
       loadClass();
     }
   }
@@ -681,10 +792,44 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
               <div>
                 <strong>Trợ giảng:</strong> {taDisplay}
               </div>
+              {cls.substitutes && cls.substitutes.length > 0 && (
+                <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                  <strong className="text-purple-800">TG đi thay tạm thời:</strong>
+                  {cls.substitutes.map((s) => (
+                    <span
+                      key={s.id}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-50 border border-purple-200 text-purple-800 text-xs font-semibold"
+                    >
+                      {s.substituteTa.fullName} ({s.sessionCount} buổi:{" "}
+                      {new Date(s.startDate).toLocaleDateString("vi-VN")} –{" "}
+                      {new Date(s.endDate).toLocaleDateString("vi-VN")})
+                      {canManageSubstitutes && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveSubstitute(s.id)}
+                          className="text-purple-500 hover:text-red-600 ml-0.5"
+                          title="Hủy phân công đi thay"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
-          <div className="flex gap-2">
+          <div className="flex gap-2 flex-wrap">
+            {canManageSubstitutes && (
+              <button
+                type="button"
+                onClick={openAddSubModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 text-white text-xs font-semibold hover:bg-purple-700"
+              >
+                <UserPlus className="w-4 h-4" /> Thêm TG đi thay
+              </button>
+            )}
             <a
               href={`/api/export?report=attendance&classId=${cls.id}`}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50"
@@ -727,6 +872,121 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
       {/* ==================== TAB 1: ĐIỂM DANH, BTVN ĐẾM SỐ BÀI & GỌI PH VẮNG/TRỄ ==================== */}
       {tab === "attendance" && (
         <div className="space-y-3 pb-16">
+          {/* Banner phân quyền & Khung kiểm tra tiến độ buổi học */}
+          {perms.isReadOnly && (
+            <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 text-sky-900 text-xs sm:text-sm flex items-start gap-2">
+              <ShieldAlert className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+              <div>
+                <strong>Chế độ kiểm tra tiến độ (Phòng Giáo vụ / Tổ Quản lý):</strong> Bạn có thể xem toàn bộ trạng thái điểm danh, chấm công, BTVN, điểm thi và gọi PH của lớp, nhưng không trực tiếp nhập thay Trợ giảng.
+              </div>
+            </div>
+          )}
+
+          {user.role === "CONSULTANT" && (
+            <div
+              className={`p-3.5 rounded-2xl border text-xs sm:text-sm flex items-start gap-2 ${
+                perms.canEditAttendance
+                  ? "bg-amber-50 border-amber-300 text-amber-950"
+                  : "bg-slate-50 border-slate-200 text-slate-700"
+              }`}
+            >
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <div>
+                {perms.canEditAttendance ? (
+                  <>
+                    <strong>Tư vấn điểm danh thay (TG vắng / lớp chưa có TG):</strong> Bạn được phép tích điểm danh học sinh và bấm Lưu. Phần nhập BTVN &amp; gọi PH vẫn được khóa.
+                  </>
+                ) : (
+                  <>
+                    <strong>Chế độ theo dõi (Tư vấn):</strong> Lớp có Trợ giảng đang trực ngày {selectedDate}. Nếu TG vắng hôm nay, hãy chấm công TG vắng tại mục{" "}
+                    <Link href="/timesheet" className="underline font-bold text-orange-700">
+                      Chấm công
+                    </Link>{" "}
+                    để mở quyền điểm danh học sinh thay.
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {dayProgress && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="bg-white rounded-2xl p-3 border border-slate-200">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase">
+                  1. Chấm công TG ({selectedDate})
+                </div>
+                {dayProgress.taTimesheets.length > 0 ? (
+                  <div className="mt-1 space-y-1">
+                    {dayProgress.taTimesheets.map((ts) => (
+                      <div key={ts.id} className="text-xs font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
+                        <span>{ts.taName}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] ${
+                            ts.status === "PRESENT"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : ts.status === "LATE"
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-red-100 text-red-700"
+                          }`}
+                        >
+                          {ts.status === "PRESENT"
+                            ? "Đi làm"
+                            : ts.status === "LATE"
+                            ? "Đi trễ"
+                            : ts.status === "ABSENT_EXCUSED"
+                            ? "Vắng CP"
+                            : "Vắng KP"}
+                        </span>
+                        {ts.isSubstitute && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-800 text-[10px]">
+                            Đi thay
+                          </span>
+                        )}
+                        {ts.isLockedByConsultant && (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] text-red-700">
+                            <Lock className="w-3 h-3" /> Đã khóa
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="mt-1 text-xs font-semibold text-amber-700">Chưa chấm công hôm nay</div>
+                )}
+              </div>
+
+              <div className="bg-white rounded-2xl p-3 border border-slate-200">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase">
+                  2. Điểm danh học sinh
+                </div>
+                <div className="mt-1 text-xs font-bold">
+                  {dayProgress.attendanceDone ? (
+                    <span className="text-emerald-700">
+                      Đã điểm danh ({dayProgress.attendanceCount}/{dayProgress.activeStudentsCount} HS)
+                    </span>
+                  ) : (
+                    <span className="text-amber-700">Chưa điểm danh buổi này</span>
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl p-3 border border-slate-200">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase">
+                  3. Chấm BTVN buổi học
+                </div>
+                <div className="mt-1 text-xs font-bold">
+                  {dayProgress.homeworkDone ? (
+                    <span className="text-emerald-700">
+                      Đã chấm (Giao {dayProgress.homeworkTotal ?? "-"} bài • {dayProgress.homeworkGradedCount} HS)
+                    </span>
+                  ) : (
+                    <span className="text-amber-700">Chưa chấm BTVN buổi này</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="bg-white rounded-2xl p-4 border border-orange-200 shadow-sm space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="flex items-center gap-2 flex-wrap">
@@ -789,10 +1049,11 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
             {/* Ô nhập duy nhất TỔNG SỐ BÀI TẬP CHO CẢ LỚP */}
             <div className="flex flex-col sm:flex-row gap-2 pt-1">
               <input
+                disabled={!perms.canEditHomework}
                 value={topic}
                 onChange={(e) => setTopic(e.target.value)}
                 placeholder="Nội dung buổi học..."
-                className="flex-1 px-3 py-2 border border-slate-300 rounded-xl text-sm"
+                className="flex-1 px-3 py-2 border border-slate-300 rounded-xl text-sm disabled:bg-slate-50 disabled:text-slate-500"
               />
               <div className="flex items-center gap-2 bg-orange-50 border border-orange-200 px-3 py-1.5 rounded-xl">
                 <span className="text-xs font-bold text-orange-900 whitespace-nowrap">
@@ -802,30 +1063,38 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
                   type="number"
                   min={0}
                   max={200}
+                  disabled={!perms.canEditHomework}
                   value={homeworkTotal}
                   onChange={(e) => setHomeworkTotal(e.target.value)}
                   placeholder="VD: 10"
-                  className="w-20 px-2 py-1 border border-orange-300 rounded-lg text-sm font-bold text-center bg-white"
+                  className="w-20 px-2 py-1 border border-orange-300 rounded-lg text-sm font-bold text-center bg-white disabled:bg-slate-100 disabled:text-slate-500"
                 />
                 <span className="text-xs text-orange-800">bài</span>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={setAllPresent}
-                  className="px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-semibold hover:bg-emerald-100 whitespace-nowrap"
-                >
-                  Tất cả có mặt
-                </button>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={handleSaveAttendance}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-600 text-white text-xs sm:text-sm font-semibold hover:bg-orange-700 disabled:opacity-50 whitespace-nowrap"
-                >
-                  <Save className="w-4 h-4" /> {saving ? "Đang lưu..." : "Lưu điểm danh"}
-                </button>
-              </div>
+              {perms.canEditAttendance && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={setAllPresent}
+                    className="px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-semibold hover:bg-emerald-100 whitespace-nowrap"
+                  >
+                    Tất cả có mặt
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={handleSaveAttendance}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-600 text-white text-xs sm:text-sm font-semibold hover:bg-orange-700 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Save className="w-4 h-4" />{" "}
+                    {saving
+                      ? "Đang lưu..."
+                      : perms.canEditHomework
+                      ? "Lưu điểm danh"
+                      : "Lưu điểm danh thay"}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -888,13 +1157,14 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
                       <button
                         key={btn.val}
                         type="button"
+                        disabled={!perms.canEditAttendance}
                         onClick={() =>
                           updateRow(r.studentId, {
                             attendanceStatus: btn.val as AttendanceRow["attendanceStatus"],
                             lateMinutes: btn.val === "LATE" ? r.lateMinutes || 10 : null,
                           })
                         }
-                        className={`py-2 px-1 rounded-xl text-xs font-semibold border transition ${
+                        className={`py-2 px-1 rounded-xl text-xs font-semibold border transition disabled:opacity-70 disabled:cursor-default ${
                           r.attendanceStatus === btn.val
                             ? btn.active
                             : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
@@ -962,9 +1232,10 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <select
+                          disabled={!perms.canEditHomework}
                           value={r.contactedParent}
                           onChange={(e) => updateRow(r.studentId, { contactedParent: e.target.value })}
-                          className="px-2.5 py-1.5 border border-red-200 rounded-lg text-xs bg-white font-medium"
+                          className="px-2.5 py-1.5 border border-red-200 rounded-lg text-xs bg-white font-medium disabled:bg-slate-100 disabled:text-slate-500"
                         >
                           <option value="">-- Đã gọi cho ai? --</option>
                           <option value={`PH chính (${r.contactName || r.contactPhone || "Chính"})`}>
@@ -980,10 +1251,11 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
                           <option value="Chưa liên hệ được">Chưa liên hệ được</option>
                         </select>
                         <input
+                          disabled={!perms.canEditHomework}
                           value={r.contactReason}
                           onChange={(e) => updateRow(r.studentId, { contactReason: e.target.value })}
                           placeholder="Cập nhật lý do vắng/trễ sau khi trao đổi PH..."
-                          className="sm:col-span-2 px-2.5 py-1.5 border border-red-200 rounded-lg text-xs bg-white"
+                          className="sm:col-span-2 px-2.5 py-1.5 border border-red-200 rounded-lg text-xs bg-white disabled:bg-slate-100 disabled:text-slate-500"
                         />
                       </div>
                     </div>
@@ -1002,6 +1274,7 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
                           type="number"
                           min={0}
                           max={homeworkTotal ? Number(homeworkTotal) : 200}
+                          disabled={!perms.canEditHomework}
                           value={r.completedCount ?? ""}
                           onChange={(e) =>
                             updateRow(r.studentId, {
@@ -1009,7 +1282,7 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
                             })
                           }
                           placeholder="Số bài"
-                          className="w-20 px-2 py-1 border border-orange-300 rounded-lg text-xs font-bold text-center"
+                          className="w-20 px-2 py-1 border border-orange-300 rounded-lg text-xs font-bold text-center disabled:bg-slate-100 disabled:text-slate-500"
                         />
                         {homeworkTotal && (
                           <span className="text-xs font-semibold text-slate-500">/ {homeworkTotal} bài</span>
@@ -1017,10 +1290,11 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
                       </div>
                     )}
                     <input
+                      disabled={!perms.canEditAttendance}
                       value={r.attendanceNote}
                       onChange={(e) => updateRow(r.studentId, { attendanceNote: e.target.value })}
                       placeholder="Ghi chú buổi học..."
-                      className="flex-1 px-2.5 py-1 border border-slate-200 rounded-lg text-xs"
+                      className="flex-1 px-2.5 py-1 border border-slate-200 rounded-lg text-xs disabled:bg-slate-50 disabled:text-slate-500"
                     />
                   </div>
                 </div>
@@ -1059,13 +1333,19 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
                     Đã gọi: {calledCount} / {activeStudents.length} HS
                   </span>
                 </div>
-                <button
-                  disabled={saving}
-                  onClick={handleSaveParentCalls}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700"
-                >
-                  <Save className="w-4 h-4" /> {saving ? "Đang lưu..." : "Lưu báo cáo gọi PH"}
-                </button>
+                {perms.canEditParentCalls ? (
+                  <button
+                    disabled={saving}
+                    onClick={handleSaveParentCalls}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-600 text-white text-sm font-semibold hover:bg-orange-700"
+                  >
+                    <Save className="w-4 h-4" /> {saving ? "Đang lưu..." : "Lưu báo cáo gọi PH"}
+                  </button>
+                ) : (
+                  <span className="text-xs font-semibold px-3 py-1.5 rounded-xl bg-slate-100 text-slate-600">
+                    Chế độ chỉ xem tiến độ gọi PH
+                  </span>
+                )}
               </div>
 
               {activeCampaign?.note && (
@@ -1087,6 +1367,7 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
                         <div className="flex items-center gap-2.5">
                           <input
                             type="checkbox"
+                            disabled={!perms.canEditParentCalls}
                             checked={d.isCalled}
                             onChange={(e) =>
                               setCallDraft((prev) => ({
@@ -1094,7 +1375,7 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
                                 [en.student.id]: { ...d, isCalled: e.target.checked },
                               }))
                             }
-                            className="w-4 h-4 accent-emerald-600"
+                            className="w-4 h-4 accent-emerald-600 disabled:opacity-60"
                           />
                           <div>
                             <div className="font-bold text-sm text-slate-900">
@@ -1132,6 +1413,7 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
 
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pl-6">
                         <input
+                          disabled={!perms.canEditParentCalls}
                           value={d.contactTarget}
                           onChange={(e) =>
                             setCallDraft((prev) => ({
@@ -1140,9 +1422,10 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
                             }))
                           }
                           placeholder="Người nghe máy (Ba / Mẹ)..."
-                          className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs"
+                          className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs disabled:bg-slate-50 disabled:text-slate-500"
                         />
                         <input
+                          disabled={!perms.canEditParentCalls}
                           value={d.summary}
                           onChange={(e) =>
                             setCallDraft((prev) => ({
@@ -1151,7 +1434,7 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
                             }))
                           }
                           placeholder="Nội dung báo cáo tình hình học tập & phản hồi của PH..."
-                          className="sm:col-span-2 px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs"
+                          className="sm:col-span-2 px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs disabled:bg-slate-50 disabled:text-slate-500"
                         />
                       </div>
                     </div>
@@ -1718,6 +2001,96 @@ function ClassDetailContent({ user }: { user: AuthUser }) {
                 className="w-full py-2.5 rounded-xl bg-orange-600 text-white font-semibold text-sm hover:bg-orange-700 flex items-center justify-center gap-1.5"
               >
                 <CheckCircle2 className="w-4 h-4" /> Xác nhận
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Modal Thêm Trợ giảng đi thay tạm thời */}
+      {showAddSub && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-slate-900 flex items-center gap-1.5">
+                <UserPlus className="w-4 h-4 text-purple-600" /> Thêm Trợ giảng đi thay tạm thời
+              </h3>
+              <button onClick={() => setShowAddSub(false)} className="text-slate-400 hover:text-slate-700">
+                <XCircle className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleAddSubstitute} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Tìm &amp; chọn Trợ giảng đi thay
+                </label>
+                <input
+                  value={subSearch}
+                  onChange={(e) => setSubSearch(e.target.value)}
+                  placeholder="Gõ tên hoặc SĐT Trợ giảng..."
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-xl text-xs mb-1.5"
+                />
+                <select
+                  required
+                  value={subForm.substituteTaId}
+                  onChange={(e) => setSubForm({ ...subForm, substituteTaId: e.target.value })}
+                  className="w-full px-3 py-2 border border-purple-300 rounded-xl text-sm bg-white"
+                >
+                  <option value="">-- Chọn Trợ giảng --</option>
+                  {allTAs
+                    .filter(
+                      (t) =>
+                        !subSearch.trim() ||
+                        t.fullName.toLowerCase().includes(subSearch.toLowerCase()) ||
+                        (t.phone || "").includes(subSearch)
+                    )
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.fullName} {t.phone ? `(${t.phone})` : ""}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Từ ngày</label>
+                  <input
+                    type="date"
+                    required
+                    value={subForm.startDate}
+                    onChange={(e) => setSubForm({ ...subForm, startDate: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Số buổi đi thay</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    required
+                    value={subForm.sessionCount}
+                    onChange={(e) => setSubForm({ ...subForm, sessionCount: Number(e.target.value) })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-bold text-center"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Ghi chú phân công</label>
+                <input
+                  value={subForm.note}
+                  onChange={(e) => setSubForm({ ...subForm, note: e.target.value })}
+                  placeholder="VD: Trực thay TG chính nghỉ phép 2 buổi..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500 bg-purple-50 p-2.5 rounded-xl">
+                Lớp sẽ tự động hiện trong danh sách lớp, TKB và bảng chấm công của TG đi thay. Khi TG này chấm công, ngày công sẽ tự cộng vào bảng công cuối tháng của họ.
+              </p>
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-xl bg-purple-600 text-white font-semibold text-sm hover:bg-purple-700 flex items-center justify-center gap-1.5"
+              >
+                <CheckCircle2 className="w-4 h-4" /> Xác nhận phân công đi thay
               </button>
             </form>
           </div>

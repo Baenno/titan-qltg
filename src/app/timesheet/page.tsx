@@ -24,6 +24,11 @@ interface TimesheetClass {
   subject: { name: string };
   teachers: Array<{ teacher: { id: string; fullName: string } }>;
   tas: Array<{ ta: { id: string; fullName: string; phone: string | null } }>;
+  substitutes?: Array<{
+    id: string;
+    substituteTa: { id: string; fullName: string; phone: string | null };
+  }>;
+  _count?: { students: number };
 }
 
 interface DayEntry {
@@ -33,7 +38,11 @@ interface DayEntry {
   userId: string | null;
   teacherId: string | null;
   status: "PRESENT" | "LATE" | "ABSENT_EXCUSED" | "ABSENT_UNEXCUSED";
+  isSubstitute?: boolean;
   substituteName: string | null;
+  studentCountSnapshot?: number | null;
+  isLockedByConsultant?: boolean;
+  lockedBy?: { fullName: string } | null;
   note: string | null;
 }
 
@@ -61,6 +70,8 @@ interface TAReportRow {
 function TimesheetContent({ user }: { user: AuthUser }) {
   const isTA = user.role === "TA";
   const isAdminOrAcademic = user.role === "ADMIN" || user.role === "ACADEMIC_AFFAIRS";
+  const canLockDailyEntry =
+    user.role === "CONSULTANT" || user.role === "ADMIN" || user.role === "ACADEMIC_AFFAIRS";
 
   const [tab, setTab] = useState<"daily" | "report">("daily");
   const [dateStr, setDateStr] = useState(new Date().toISOString().slice(0, 10));
@@ -83,12 +94,18 @@ function TimesheetContent({ user }: { user: AuthUser }) {
     Record<
       string,
       {
+        entryId?: string | null;
         classId: string;
         personType: "TA" | "TEACHER";
         userId?: string | null;
         teacherId?: string | null;
         status: DayEntry["status"];
         substituteName: string;
+        isSubstitute?: boolean;
+        studentCountSnapshot?: number | null;
+        isLockedByConsultant?: boolean;
+        lockedByName?: string | null;
+        lockByConsultant?: boolean;
         note: string;
       }
     >
@@ -147,10 +164,20 @@ function TimesheetContent({ user }: { user: AuthUser }) {
         };
       }
 
-      // Trợ giảng của lớp
+      // Trợ giảng chính + Trợ giảng đi thay tạm thời của lớp trong ngày
+      const combinedTAs: Array<{
+        ta: { id: string; fullName: string; phone: string | null };
+        isSub: boolean;
+      }> = [
+        ...cls.tas.map((t) => ({ ta: t.ta, isSub: false })),
+        ...(cls.substitutes || [])
+          .filter((s) => !cls.tas.some((t) => t.ta.id === s.substituteTa.id))
+          .map((s) => ({ ta: s.substituteTa, isSub: true })),
+      ];
+
       const targetTAs = isTA
-        ? cls.tas.filter((t) => t.ta.id === user.id)
-        : cls.tas;
+        ? combinedTAs.filter((t) => t.ta.id === user.id)
+        : combinedTAs;
 
       for (const taWrap of targetTAs) {
         const keyA = `${cls.id}_TA_${taWrap.ta.id}`;
@@ -158,11 +185,17 @@ function TimesheetContent({ user }: { user: AuthUser }) {
           (e) => e.classId === cls.id && e.personType === "TA" && e.userId === taWrap.ta.id
         );
         nextDraft[keyA] = {
+          entryId: existingA?.id || null,
           classId: cls.id,
           personType: "TA",
           userId: taWrap.ta.id,
           status: existingA?.status || "PRESENT",
           substituteName: existingA?.substituteName || "",
+          isSubstitute: taWrap.isSub || Boolean(existingA?.isSubstitute),
+          studentCountSnapshot: existingA?.studentCountSnapshot ?? cls._count?.students ?? 0,
+          isLockedByConsultant: Boolean(existingA?.isLockedByConsultant),
+          lockedByName: existingA?.lockedBy?.fullName || null,
+          lockByConsultant: Boolean(existingA?.isLockedByConsultant),
           note: existingA?.note || "",
         };
       }
@@ -191,6 +224,51 @@ function TimesheetContent({ user }: { user: AuthUser }) {
     }
     notify(`Đã lưu chấm công ngày ${dateStr} (${data.savedCount} lượt)!`);
     loadData();
+  }
+
+  async function handleToggleEntryLock(keyA: string) {
+    const dA = draft[keyA];
+    if (!dA) return;
+    const nextLocked = !dA.isLockedByConsultant;
+    if (dA.entryId) {
+      const res = await fetch("/api/timesheet", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "toggle_entry_lock",
+          entryId: dA.entryId,
+          isLockedByConsultant: nextLocked,
+        }),
+      });
+      if (res.ok) {
+        notify(
+          nextLocked
+            ? "Đã KHÓA chấm công buổi này — Trợ giảng không thể tự chỉnh sửa!"
+            : "Đã MỞ KHÓA chấm công buổi này!"
+        );
+        loadData();
+      }
+    } else {
+      // Nếu chưa lưu DB -> bật cờ khóa và lưu ngay dòng này
+      setSaving(true);
+      const res = await fetch("/api/timesheet", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          date: dateStr,
+          items: [{ ...dA, lockByConsultant: nextLocked }],
+        }),
+      });
+      setSaving(false);
+      if (res.ok) {
+        notify(
+          nextLocked
+            ? "Đã lưu & KHÓA chấm công buổi này!"
+            : "Đã lưu & mở khóa chấm công buổi này!"
+        );
+        loadData();
+      }
+    }
   }
 
   async function handleToggleLock() {
@@ -379,9 +457,15 @@ function TimesheetContent({ user }: { user: AuthUser }) {
                 const keyT = `${cls.id}_TEACHER_${primaryTeacher?.id || "PRIMARY"}`;
                 const dT = draft[keyT];
 
+                const combinedTAs = [
+                  ...cls.tas.map((t) => ({ ta: t.ta, isSub: false })),
+                  ...(cls.substitutes || [])
+                    .filter((s) => !cls.tas.some((t) => t.ta.id === s.substituteTa.id))
+                    .map((s) => ({ ta: s.substituteTa, isSub: true })),
+                ];
                 const targetTAs = isTA
-                  ? cls.tas.filter((t) => t.ta.id === user.id)
-                  : cls.tas;
+                  ? combinedTAs.filter((t) => t.ta.id === user.id)
+                  : combinedTAs;
 
                 return (
                   <div
@@ -397,14 +481,17 @@ function TimesheetContent({ user }: { user: AuthUser }) {
                         <span className="ml-2 text-xs text-slate-500">
                           {cls.timeRange || "-"} • {cls.subject.name}
                         </span>
+                        <span className="ml-2 text-xs font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
+                          Sĩ số đang học: {cls._count?.students ?? 0} HS
+                        </span>
                       </div>
                       {!isTA && (
                         <Link
                           href={`/classes/${cls.id}`}
                           className="inline-flex items-center gap-1 text-xs font-semibold text-orange-600 hover:underline"
-                          title="Điểm danh học sinh thay Trợ giảng nếu TG vắng"
+                          title="Vào lớp để xem tiến độ, điểm danh thay hoặc thêm TG đi thay"
                         >
-                          <Users className="w-3.5 h-3.5" /> Điểm danh HS →
+                          <Users className="w-3.5 h-3.5" /> Vào lớp / TG đi thay →
                         </Link>
                       )}
                     </div>
@@ -478,16 +565,36 @@ function TimesheetContent({ user }: { user: AuthUser }) {
                       const keyA = `${cls.id}_TA_${taWrap.ta.id}`;
                       const dA = draft[keyA];
                       if (!dA) return null;
+                      const rowLockedForTA = taDisabled || (isTA && Boolean(dA.isLockedByConsultant));
                       return (
                         <div
                           key={keyA}
-                          className="p-3 rounded-xl bg-orange-50/40 border border-orange-200/70 space-y-2"
+                          className={`p-3 rounded-xl border space-y-2 ${
+                            dA.isLockedByConsultant
+                              ? "bg-amber-50/70 border-amber-300"
+                              : "bg-orange-50/40 border-orange-200/70"
+                          }`}
                         >
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <div className="text-xs font-semibold text-slate-800">
-                              Trợ giảng: <strong>{taWrap.ta.fullName}</strong>
+                            <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5 flex-wrap">
+                              <span>
+                                Trợ giảng: <strong>{taWrap.ta.fullName}</strong>
+                              </span>
+                              {(taWrap.isSub || dA.isSubstitute) && (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800">
+                                  Đi thay
+                                </span>
+                              )}
+                              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600">
+                                Ghi nhận: {dA.studentCountSnapshot ?? cls._count?.students ?? 0} HS
+                              </span>
+                              {dA.isLockedByConsultant && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700">
+                                  <Lock className="w-3 h-3" /> Đã khóa ({dA.lockedByName || "Tư vấn"})
+                                </span>
+                              )}
                             </div>
-                            <div className="flex gap-1.5 flex-wrap">
+                            <div className="flex gap-1.5 flex-wrap items-center">
                               {[
                                 { val: "PRESENT", label: "Đi làm", cls: "bg-emerald-600 text-white" },
                                 { val: "LATE", label: "Đi trễ", cls: "bg-amber-500 text-white" },
@@ -497,7 +604,7 @@ function TimesheetContent({ user }: { user: AuthUser }) {
                                 <button
                                   key={b.val}
                                   type="button"
-                                  disabled={taDisabled}
+                                  disabled={rowLockedForTA}
                                   onClick={() =>
                                     setDraft((prev) => ({
                                       ...prev,
@@ -513,13 +620,36 @@ function TimesheetContent({ user }: { user: AuthUser }) {
                                   {b.label}
                                 </button>
                               ))}
+
+                              {canLockDailyEntry && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleEntryLock(keyA)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border ${
+                                    dA.isLockedByConsultant
+                                      ? "bg-red-600 text-white border-red-600 hover:bg-red-700"
+                                      : "bg-slate-800 text-white border-slate-800 hover:bg-slate-900"
+                                  }`}
+                                  title="Khóa buổi chấm công này để Trợ giảng không tự sửa lại"
+                                >
+                                  {dA.isLockedByConsultant ? (
+                                    <>
+                                      <Unlock className="w-3 h-3" /> Mở khóa
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Lock className="w-3 h-3" /> Khóa ngày này
+                                    </>
+                                  )}
+                                </button>
+                              )}
                             </div>
                           </div>
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                             {(dA.status === "ABSENT_EXCUSED" || dA.status === "ABSENT_UNEXCUSED") && (
                               <input
-                                disabled={taDisabled}
+                                disabled={rowLockedForTA}
                                 value={dA.substituteName}
                                 onChange={(e) =>
                                   setDraft((prev) => ({
@@ -528,11 +658,11 @@ function TimesheetContent({ user }: { user: AuthUser }) {
                                   }))
                                 }
                                 placeholder="Tên Trợ giảng trực thay (nếu có)..."
-                                className="px-3 py-1.5 border border-orange-300 bg-white rounded-lg text-xs"
+                                className="px-3 py-1.5 border border-orange-300 bg-white rounded-lg text-xs disabled:opacity-60"
                               />
                             )}
                             <input
-                              disabled={taDisabled}
+                              disabled={rowLockedForTA}
                               value={dA.note}
                               onChange={(e) =>
                                 setDraft((prev) => ({
@@ -541,7 +671,7 @@ function TimesheetContent({ user }: { user: AuthUser }) {
                                 }))
                               }
                               placeholder="Ghi chú ca làm việc..."
-                              className="px-3 py-1.5 border border-slate-300 bg-white rounded-lg text-xs"
+                              className="px-3 py-1.5 border border-slate-300 bg-white rounded-lg text-xs disabled:opacity-60"
                             />
                           </div>
                         </div>

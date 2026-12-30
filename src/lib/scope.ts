@@ -71,10 +71,25 @@ export async function buildClassAccessWhere(
   }
 
   if (role === "TA") {
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
     return {
-      tas: {
-        some: { taId: userId },
-      },
+      OR: [
+        {
+          tas: {
+            some: { taId: userId },
+          },
+        },
+        {
+          substitutes: {
+            some: {
+              substituteTaId: userId,
+              isActive: true,
+              endDate: { gte: todayStart },
+            },
+          },
+        },
+      ],
     };
   }
 

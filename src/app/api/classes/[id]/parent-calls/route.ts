@@ -53,6 +53,12 @@ export async function POST(
   if (!(await canAccessClass(auth.user.id, auth.user.role, classId))) {
     return NextResponse.json({ error: "Không có quyền lưu dữ liệu lớp này" }, { status: 403 });
   }
+  if (auth.user.role !== "ADMIN" && auth.user.role !== "TA") {
+    return NextResponse.json(
+      { error: "Chỉ Trợ giảng (hoặc Admin) mới được cập nhật báo cáo gọi phụ huynh." },
+      { status: 403 }
+    );
+  }
 
   try {
     const body = await req.json();

@@ -94,6 +94,10 @@ model User {
   announcementReads    AnnouncementRead[]
   workTimesheets       WorkTimesheet[]  @relation("TimesheetTA")
   recordedTimesheets   WorkTimesheet[]  @relation("TimesheetRecorder")
+  lockedTimesheets     WorkTimesheet[]  @relation("TimesheetLocker")
+  substituteAssignments SubstituteAssignment[] @relation("SubstituteTA")
+  replacedAssignments   SubstituteAssignment[] @relation("ReplacedTA")
+  assignedSubstitutes   SubstituteAssignment[] @relation("SubstituteAssigner")
 
   @@index([role, isActive])
   @@index([fullName])
@@ -173,6 +177,7 @@ model Class {
   warnings      Warning[]
   managerScopes ManagerScope[]
   timesheets    WorkTimesheet[]
+  substitutes   SubstituteAssignment[]
 
   @@index([campusId, grade])
   @@index([subjectId])
@@ -583,23 +588,50 @@ model WorkTimesheet {
   userId         String?
   teacherId      String?
   status         AttendanceStatus @default(PRESENT)
-  isSubstitute   Boolean          @default(false)
-  substituteName String?
-  note           String?
-  recordedById   String?
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
+  isSubstitute         Boolean          @default(false)
+  substituteName       String?
+  studentCountSnapshot Int?
+  isLockedByConsultant Boolean          @default(false)
+  lockedById           String?
+  lockedAt             DateTime?
+  note                 String?
+  recordedById         String?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
 
-  class          Class            @relation(fields: [classId], references: [id], onDelete: Cascade)
-  user           User?            @relation("TimesheetTA", fields: [userId], references: [id], onDelete: Cascade)
-  teacher        Teacher?         @relation(fields: [teacherId], references: [id], onDelete: Cascade)
-  recordedBy     User?            @relation("TimesheetRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+  class                Class            @relation(fields: [classId], references: [id], onDelete: Cascade)
+  user                 User?            @relation("TimesheetTA", fields: [userId], references: [id], onDelete: Cascade)
+  teacher              Teacher?         @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  recordedBy           User?            @relation("TimesheetRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+  lockedBy             User?            @relation("TimesheetLocker", fields: [lockedById], references: [id], onDelete: SetNull)
 
   @@unique([classId, workDate, targetKey])
   @@index([monthKey, personType])
   @@index([userId, monthKey])
   @@index([teacherId, monthKey])
   @@index([workDate])
+}
+
+model SubstituteAssignment {
+  id             String   @id @default(cuid())
+  classId        String
+  substituteTaId String
+  replacedTaId   String?
+  startDate      DateTime
+  endDate        DateTime
+  sessionCount   Int      @default(1)
+  note           String?
+  assignedById   String?
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  class          Class    @relation(fields: [classId], references: [id], onDelete: Cascade)
+  substituteTa   User     @relation("SubstituteTA", fields: [substituteTaId], references: [id], onDelete: Cascade)
+  replacedTa     User?    @relation("ReplacedTA", fields: [replacedTaId], references: [id], onDelete: SetNull)
+  assignedBy     User?    @relation("SubstituteAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
+
+  @@index([classId, startDate, endDate])
+  @@index([substituteTaId, isActive])
 }
 
 model TimesheetLock {

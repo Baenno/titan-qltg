@@ -29,7 +29,7 @@ export async function GET(
   const dateStr = searchParams.get("date") || new Date().toISOString().slice(0, 10);
   const { start, end } = getDayBounds(dateStr);
 
-  const [enrollments, session, allHwSessions] = await Promise.all([
+  const [enrollments, session, allHwSessions, classTAs, dayTimesheets, activeSubstitutes] = await Promise.all([
     prisma.classStudent.findMany({
       where: { classId },
       include: {
@@ -62,6 +62,32 @@ export async function GET(
         homeworkTotal: true,
         attendances: { select: { studentId: true, status: true } },
         homeworks: { select: { studentId: true, completedCount: true } },
+      },
+    }),
+    prisma.classTA.findMany({
+      where: { classId },
+      include: { ta: { select: { id: true, fullName: true, phone: true } } },
+    }),
+    prisma.workTimesheet.findMany({
+      where: {
+        classId,
+        personType: "TA",
+        workDate: { gte: start, lte: end },
+      },
+      include: {
+        user: { select: { id: true, fullName: true } },
+        lockedBy: { select: { fullName: true } },
+      },
+    }),
+    prisma.substituteAssignment.findMany({
+      where: {
+        classId,
+        isActive: true,
+        startDate: { lte: end },
+        endDate: { gte: start },
+      },
+      include: {
+        substituteTa: { select: { id: true, fullName: true, phone: true } },
       },
     }),
   ]);
@@ -117,6 +143,22 @@ export async function GET(
     };
   });
 
+  const hasAnyAbsentTA = dayTimesheets.some(
+    (t) => t.status === "ABSENT_EXCUSED" || t.status === "ABSENT_UNEXCUSED"
+  );
+  const taAbsentToday = classTAs.length === 0 || hasAnyAbsentTA;
+  const role = auth.user.role;
+  const canEditAttendance =
+    role === "ADMIN" || role === "TA" || (role === "CONSULTANT" && taAbsentToday);
+  const canEditHomework = role === "ADMIN" || role === "TA";
+  const canEditParentCalls = role === "ADMIN" || role === "TA";
+
+  const activeStudentsCount = enrollments.filter((e) => e.status === "ACTIVE").length;
+  const checkedAttCount = session?.attendances.length || 0;
+  const checkedHwCount = (session?.homeworks || []).filter(
+    (h) => h.completedCount !== null || h.note
+  ).length;
+
   return NextResponse.json({
     date: dateStr,
     session: session
@@ -129,6 +171,41 @@ export async function GET(
           updatedAt: session.updatedAt,
         }
       : null,
+    dayProgress: {
+      activeStudentsCount,
+      attendanceDone: checkedAttCount > 0,
+      attendanceCount: checkedAttCount,
+      homeworkDone: Boolean(session?.homeworkTotal && session.homeworkTotal > 0) || checkedHwCount > 0,
+      homeworkTotal: session?.homeworkTotal ?? null,
+      homeworkGradedCount: checkedHwCount,
+      taAbsentToday,
+      taTimesheets: dayTimesheets.map((t) => ({
+        id: t.id,
+        userId: t.userId,
+        taName: t.user?.fullName || "-",
+        status: t.status,
+        isSubstitute: t.isSubstitute,
+        substituteName: t.substituteName,
+        studentCountSnapshot: t.studentCountSnapshot,
+        isLockedByConsultant: t.isLockedByConsultant,
+        lockedByName: t.lockedBy?.fullName || null,
+      })),
+      activeSubstitutes: activeSubstitutes.map((s) => ({
+        id: s.id,
+        taId: s.substituteTa.id,
+        taName: s.substituteTa.fullName,
+        phone: s.substituteTa.phone,
+        sessionCount: s.sessionCount,
+        startDate: s.startDate,
+        endDate: s.endDate,
+      })),
+    },
+    permissions: {
+      canEditAttendance,
+      canEditHomework,
+      canEditParentCalls,
+      isReadOnly: role === "ACADEMIC_AFFAIRS" || role === "MANAGEMENT_TEAM",
+    },
     rows,
   });
 }
@@ -146,12 +223,46 @@ export async function POST(
     return NextResponse.json({ error: "Không có quyền lưu điểm danh lớp này" }, { status: 403 });
   }
 
+  // Phòng Giáo vụ & Tổ Quản lý chỉ có quyền xem tiến độ, không trực tiếp điểm danh / nhập BTVN
+  if (auth.user.role === "ACADEMIC_AFFAIRS" || auth.user.role === "MANAGEMENT_TEAM") {
+    return NextResponse.json(
+      { error: "Phòng Giáo vụ và Tổ Quản lý chỉ có quyền xem tiến độ, không thực hiện điểm danh hoặc chấm BTVN." },
+      { status: 403 }
+    );
+  }
+
   try {
     const body = await req.json();
     const dateStr = String(body.date || new Date().toISOString().slice(0, 10));
     const { start, end, noon } = getDayBounds(dateStr);
+    const isConsultant = auth.user.role === "CONSULTANT";
+
+    // Tư vấn chỉ được điểm danh HS thay khi TG của lớp hôm đó vắng (hoặc lớp không có TG)
+    if (isConsultant) {
+      const [classTACount, absentCount] = await Promise.all([
+        prisma.classTA.count({ where: { classId } }),
+        prisma.workTimesheet.count({
+          where: {
+            classId,
+            personType: "TA",
+            workDate: { gte: start, lte: end },
+            status: { in: ["ABSENT_EXCUSED", "ABSENT_UNEXCUSED"] },
+          },
+        }),
+      ]);
+      if (classTACount > 0 && absentCount === 0) {
+        return NextResponse.json(
+          { error: "Tư vấn chỉ được điểm danh học sinh thay khi Trợ giảng lớp này vắng hôm nay (hãy chấm công TG vắng trước)." },
+          { status: 403 }
+        );
+      }
+    }
+
     const homeworkTotal =
-      body.homeworkTotal !== undefined && body.homeworkTotal !== null && body.homeworkTotal !== ""
+      !isConsultant &&
+      body.homeworkTotal !== undefined &&
+      body.homeworkTotal !== null &&
+      body.homeworkTotal !== ""
         ? Math.max(0, Number(body.homeworkTotal))
         : null;
 
@@ -170,8 +281,8 @@ export async function POST(
           timeRange: cls.timeRange,
           taId: auth.user.role === "TA" ? auth.user.id : null,
           status: "COMPLETED",
-          topic: body.topic || null,
-          homeworkTotal,
+          topic: isConsultant ? null : body.topic || null,
+          homeworkTotal: isConsultant ? null : homeworkTotal,
         },
       });
     } else {
@@ -179,8 +290,12 @@ export async function POST(
         where: { id: session.id },
         data: {
           status: session.status === "MAKEUP" ? "MAKEUP" : "COMPLETED",
-          topic: body.topic !== undefined ? body.topic : session.topic,
-          homeworkTotal,
+          ...(isConsultant
+            ? {}
+            : {
+                topic: body.topic !== undefined ? body.topic : session.topic,
+                homeworkTotal,
+              }),
         },
       });
     }
@@ -210,8 +325,12 @@ export async function POST(
             status: item.attendanceStatus,
             lateMinutes: item.attendanceStatus === "LATE" ? Number(item.lateMinutes || 5) : null,
             note: item.attendanceNote || null,
-            contactedParent: item.contactedParent || null,
-            contactReason: item.contactReason || null,
+            ...(isConsultant
+              ? {}
+              : {
+                  contactedParent: item.contactedParent || null,
+                  contactReason: item.contactReason || null,
+                }),
             recordedById: auth.user.id,
           },
           create: {
@@ -220,12 +339,15 @@ export async function POST(
             status: item.attendanceStatus,
             lateMinutes: item.attendanceStatus === "LATE" ? Number(item.lateMinutes || 5) : null,
             note: item.attendanceNote || null,
-            contactedParent: item.contactedParent || null,
-            contactReason: item.contactReason || null,
+            contactedParent: isConsultant ? null : item.contactedParent || null,
+            contactReason: isConsultant ? null : item.contactReason || null,
             recordedById: auth.user.id,
           },
         })
       );
+
+      // Tư vấn KHÔNG được nhập/sửa BTVN thay Trợ giảng
+      if (isConsultant) continue;
 
       // Tính tự động trạng thái BTVN từ số bài đã làm (nếu buổi này có nhập Tổng số bài tập)
       const compCount =

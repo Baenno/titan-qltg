@@ -308,37 +308,166 @@ export async function GET(req: Request) {
     const entries = await prisma.workTimesheet.findMany({
       where: { monthKey, class: accessWhere },
       include: {
-        class: { select: { classCode: true, campus: { select: { name: true } } } },
-        user: { select: { fullName: true, email: true, phone: true } },
+        class: {
+          select: {
+            classCode: true,
+            campus: { select: { name: true } },
+            _count: { select: { students: { where: { status: "ACTIVE" } } } },
+          },
+        },
+        user: { select: { id: true, fullName: true, email: true, phone: true } },
         teacher: { select: { fullName: true } },
+        lockedBy: { select: { fullName: true } },
       },
       orderBy: [{ workDate: "asc" }, { class: { classCode: "asc" } }],
     });
 
-    const wsTA = wb.addWorksheet("ChamCong_TroGiang");
+    const taEntries = entries.filter((x) => x.personType === "TA");
+    const statusLabelMap: Record<string, string> = {
+      PRESENT: "Có mặt",
+      LATE: "Đi trễ",
+      ABSENT_EXCUSED: "Vắng có phép",
+      ABSENT_UNEXCUSED: "Vắng không phép",
+    };
+    const vnDayLabels = ["Chủ nhật", "Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7"];
+
+    // Sheet 1: Tổng hợp chấm công từng Trợ giảng (tổng ca làm việc, ca chính, ca đi thay, sĩ số)
+    const taSummaryMap = new Map<
+      string,
+      {
+        name: string;
+        phone: string;
+        email: string;
+        workedTotal: number;
+        regularWorked: number;
+        subWorked: number;
+        lateCount: number;
+        absentCount: number;
+        totalStudentServed: number;
+      }
+    >();
+
+    for (const e of taEntries) {
+      if (!e.userId || !e.user) continue;
+      const bucket = taSummaryMap.get(e.userId) || {
+        name: e.user.fullName,
+        phone: e.user.phone || "",
+        email: e.user.email,
+        workedTotal: 0,
+        regularWorked: 0,
+        subWorked: 0,
+        lateCount: 0,
+        absentCount: 0,
+        totalStudentServed: 0,
+      };
+      const isWorked = e.status === "PRESENT" || e.status === "LATE";
+      if (isWorked) {
+        bucket.workedTotal++;
+        if (e.isSubstitute) bucket.subWorked++;
+        else bucket.regularWorked++;
+        const stCount = e.studentCountSnapshot ?? e.class._count.students;
+        bucket.totalStudentServed += stCount;
+      } else {
+        bucket.absentCount++;
+      }
+      if (e.status === "LATE") bucket.lateCount++;
+      taSummaryMap.set(e.userId, bucket);
+    }
+
+    const wsSummary = wb.addWorksheet("TongHop_ChamCong_TG");
+    wsSummary.addRow([
+      "STT",
+      "Trợ giảng",
+      "SĐT",
+      "Email",
+      "Tổng ca tính công",
+      "Ca chính thức",
+      "Ca đi thay",
+      "Số ca đi trễ",
+      "Số ca vắng",
+      "Tổng lượt HS (đang học)",
+      "Sĩ số TB / ca",
+    ]);
+    let stt = 1;
+    for (const s of Array.from(taSummaryMap.values()).sort((a, b) => b.workedTotal - a.workedTotal)) {
+      const avgSt = s.workedTotal > 0 ? Number((s.totalStudentServed / s.workedTotal).toFixed(1)) : 0;
+      wsSummary.addRow([
+        stt++,
+        s.name,
+        s.phone,
+        s.email,
+        s.workedTotal,
+        s.regularWorked,
+        s.subWorked,
+        s.lateCount,
+        s.absentCount,
+        s.totalStudentServed,
+        avgSt,
+      ]);
+    }
+    wsSummary.getRow(1).font = { bold: true };
+    wsSummary.columns = [
+      { width: 6 },
+      { width: 26 },
+      { width: 14 },
+      { width: 28 },
+      { width: 18 },
+      { width: 15 },
+      { width: 14 },
+      { width: 14 },
+      { width: 13 },
+      { width: 22 },
+      { width: 15 },
+    ];
+
+    // Sheet 2: Chi tiết từng ca làm việc của Trợ giảng kèm Sĩ số HS đang theo học tại thời điểm chấm công
+    const wsTA = wb.addWorksheet("ChiTiet_CaLamViec_TG");
     wsTA.addRow([
       "Ngày",
+      "Thứ",
       "Cơ sở",
       "Mã lớp",
       "Trợ giảng",
       "SĐT",
+      "Loại ca",
       "Trạng thái",
-      "Người dạy thay (nếu có)",
+      "Sĩ số HS đang học",
+      "Tư vấn khóa xác nhận",
+      "Người trực thay (nếu vắng)",
       "Ghi chú",
     ]);
-    for (const e of entries.filter((x) => x.personType === "TA")) {
+    for (const e of taEntries) {
+      const stCount = e.studentCountSnapshot ?? e.class._count.students;
       wsTA.addRow([
         e.workDate.toLocaleDateString("vi-VN"),
+        vnDayLabels[e.workDate.getDay()] || "",
         e.class.campus.name,
         e.class.classCode,
         e.user?.fullName || "-",
         e.user?.phone || "",
-        e.status,
+        e.isSubstitute ? "Đi thay" : "Ca chính",
+        statusLabelMap[e.status] || e.status,
+        e.status === "PRESENT" || e.status === "LATE" ? stCount : 0,
+        e.isLockedByConsultant ? `Đã khóa (${e.lockedBy?.fullName || "Tư vấn"})` : "Chưa khóa",
         e.substituteName || "",
         e.note || "",
       ]);
     }
     wsTA.getRow(1).font = { bold: true };
+    wsTA.columns = [
+      { width: 13 },
+      { width: 10 },
+      { width: 20 },
+      { width: 15 },
+      { width: 25 },
+      { width: 14 },
+      { width: 12 },
+      { width: 16 },
+      { width: 18 },
+      { width: 24 },
+      { width: 24 },
+      { width: 26 },
+    ];
 
     const wsGV = wb.addWorksheet("ChamCong_GiaoVien");
     wsGV.addRow([
@@ -356,7 +485,7 @@ export async function GET(req: Request) {
         e.class.campus.name,
         e.class.classCode,
         e.teacher?.fullName || "-",
-        e.status,
+        statusLabelMap[e.status] || e.status,
         e.substituteName || "",
         e.note || "",
       ]);

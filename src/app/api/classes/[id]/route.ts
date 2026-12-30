@@ -32,6 +32,15 @@ export async function GET(
           },
         },
       },
+      substitutes: {
+        where: { isActive: true },
+        include: {
+          substituteTa: { select: { id: true, fullName: true, email: true, phone: true } },
+          replacedTa: { select: { id: true, fullName: true } },
+          assignedBy: { select: { id: true, fullName: true, role: true } },
+        },
+        orderBy: { startDate: "desc" },
+      },
       students: {
         include: { student: true },
         orderBy: [{ status: "asc" }, { student: { fullName: "asc" } }],
