@@ -4,6 +4,7 @@ out/
 .env
 .env.*
 DuLieu/
+OUTPUT/
 *.xlsx
 *.log
 .DS_Store
